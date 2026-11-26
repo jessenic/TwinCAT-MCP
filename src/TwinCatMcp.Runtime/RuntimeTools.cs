@@ -20,14 +20,21 @@ public static class RuntimeTools
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
     [McpServerTool, Description("Connects (or reconnects) to a TwinCAT ADS target and reports the resulting connection. " +
-        "Most other Runtime tools call this implicitly, so you only need it to switch targets or verify connectivity.")]
+        "A target given here becomes the session's runtime target (like set_runtime_target), so every later Runtime tool " +
+        "(read_symbol, browse_symbols, get_plc_state, ...) talks to it. Omit both values to reconnect to the current target. " +
+        "The remote target needs an ADS route to this PC.")]
     public static async Task<string> ConnectAds(
         AdsConnectionManager connections,
-        [Description("AMS Net ID of the target, e.g. '127.0.0.1.1.1'. Omit to use the configured default (or the local runtime).")] string? amsNetId = null,
-        [Description("AMS port of the target, e.g. 851 for PLC runtime 1. Omit to use the configured default.")] int? port = null,
+        [Description("AMS Net ID of the target, e.g. '5.111.17.113.1.1' (a remote PLC's Net ID, not its IP address) or '127.0.0.1.1.1'. Omit to keep the current target.")] string? amsNetId = null,
+        [Description("AMS port of the target, e.g. 851 for PLC runtime 1. Omit to keep the current port.")] int? port = null,
         CancellationToken cancellationToken = default)
     {
-        var client = await connections.EnsureConnectedAsync(amsNetId, port, cancellationToken);
+        // Before, the target was only used for this one connect: the next tool call reconnected to the
+        // configured default (usually the local runtime), so reads silently went to the wrong PLC.
+        if (amsNetId is not null || port is not null)
+            connections.SetTarget(amsNetId, port);
+
+        var client = await connections.EnsureConnectedAsync(ct: cancellationToken);
         var address = connections.CurrentAddress!;
         return Serialize(new ConnectResult(client.IsConnected, address.NetId.ToString(), address.Port, client.IsLocal));
     }
@@ -73,7 +80,9 @@ public static class RuntimeTools
     }
 
     [McpServerTool, Description("Reads the current value of a single ADS symbol by its dotted instance path (e.g. 'MAIN.nCounter' or 'GVL_Globals.G_MAX_RETRIES'). " +
-        "Returns the value as JSON — primitives map directly, structs/arrays come back as nested objects/arrays.")]
+        "Returns the value as JSON: primitives map directly, structs and function blocks become objects, arrays become arrays, " +
+        "enums their member name, TIME a duration string. A GVL or program name (e.g. 'GVL_Main', 'MAIN') reads all its members " +
+        "(up to 500, one ADS read each). Reads the session's target (see connect_ads / set_runtime_target).")]
     public static async Task<string> ReadSymbol(
         SymbolBrowser browser,
         [Description("Dotted instance path of the symbol to read.")] string symbol,
@@ -281,18 +290,81 @@ public static class RuntimeTools
     {
         try
         {
-            if (await browser.FindSymbolAsync(symbol, ct) is not IValueSymbol valueSymbol)
+            if (await browser.FindSymbolAsync(symbol, ct) is not { } found)
                 return new SymbolReadResult(symbol, false, null, $"Symbol '{symbol}' not found.");
+
+            // GVLs and programs are namespaces in the symbol tree: they have no value of their own (the read
+            // returns null), so read their members instead of reporting an empty success.
+            if (string.IsNullOrEmpty(found.TypeName) || found is not IValueSymbol valueSymbol)
+            {
+                var budget = new ReadBudget(MaxNamespaceMembers);
+                var members = await ReadMembersAsync(found, depth: 0, budget, ct);
+                return new SymbolReadResult(symbol, true, members,
+                    budget.Exhausted ? $"Truncated: only the first {MaxNamespaceMembers} members were read. Read members individually for the rest." : null);
+            }
 
             var result = await valueSymbol.ReadValueAsync(ct);
             return (AdsErrorCode)result.ErrorCode == AdsErrorCode.NoError
-                ? new SymbolReadResult(symbol, true, JsonSerializer.SerializeToElement(result.Value, Json), null)
+                ? new SymbolReadResult(symbol, true, AdsValueConverter.ToJson(result.Value, valueSymbol.DataType), null)
                 : new SymbolReadResult(symbol, false, null, ((AdsErrorCode)result.ErrorCode).ToString());
         }
         catch (Exception ex)
         {
             return new SymbolReadResult(symbol, false, null, ex.Message);
         }
+    }
+
+    private const int MaxNamespaceMembers = 500;
+    private const int MaxNamespaceDepth = 4;
+
+    private sealed class ReadBudget(int remaining)
+    {
+        public bool Exhausted { get; private set; }
+
+        public bool Take()
+        {
+            if (remaining <= 0)
+            {
+                Exhausted = true;
+                return false;
+            }
+            remaining--;
+            return true;
+        }
+    }
+
+    /// <summary>Reads every member of a namespace symbol (GVL, program) into a JSON object, one ADS read per member.</summary>
+    private static async Task<System.Text.Json.Nodes.JsonObject> ReadMembersAsync(ISymbol parent, int depth, ReadBudget budget, CancellationToken ct)
+    {
+        var result = new System.Text.Json.Nodes.JsonObject();
+        foreach (var member in parent.SubSymbols)
+        {
+            if (!budget.Take())
+                break;
+
+            var name = member.InstanceName;
+            if (string.IsNullOrEmpty(member.TypeName) || member is not IValueSymbol value)
+            {
+                result[name] = depth < MaxNamespaceDepth
+                    ? await ReadMembersAsync(member, depth + 1, budget, ct)
+                    : System.Text.Json.Nodes.JsonValue.Create("<nested too deep>");
+                continue;
+            }
+
+            try
+            {
+                var read = await value.ReadValueAsync(ct);
+                result[name] = (AdsErrorCode)read.ErrorCode == AdsErrorCode.NoError
+                    ? AdsValueConverter.ToJson(read.Value, value.DataType)
+                    : System.Text.Json.Nodes.JsonValue.Create($"<{(AdsErrorCode)read.ErrorCode}>");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                result[name] = System.Text.Json.Nodes.JsonValue.Create($"<{ex.Message}>");
+            }
+        }
+
+        return result;
     }
 
     private static async Task<SymbolWriteResult> WriteOneAsync(SymbolBrowser browser, string symbol, JsonElement value, string safetyReason, CancellationToken ct)

@@ -64,7 +64,7 @@ public static class DiagnosticsTools
         if ((AdsErrorCode)result.ErrorCode != AdsErrorCode.NoError)
             return Serialize(new { Succeeded = false, Axis = axis, Error = ((AdsErrorCode)result.ErrorCode).ToString() });
 
-        var values = JsonSerializer.SerializeToElement(result.Value, Json);
+        var values = JsonSerializer.SerializeToElement(AdsValueConverter.ToJson(result.Value), Json);
         uint? stateDWord = TryGetUInt(values, "StateDWord");
         uint? errorCode = TryGetUInt(values, "ErrorCode");
 
