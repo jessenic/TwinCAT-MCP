@@ -329,22 +329,6 @@ public sealed partial class XaeShellSession : IAsyncDisposable
             }
         });
 
-    // PLC object subtype constants for ITcSmTreeItem.CreateChild's nSubType parameter — confirmed
-    // against Beckhoff's InfoSys "Accessing, creating and handling PLC POUs" reference table
-    // (infosys.beckhoff.com/content/1033/tc3_automationinterface/242732427.html). The Automation
-    // Interface does not expose these as a named enum; they are plain integer literals.
-    private const int SubTypeFolder = 601;
-    private const int SubTypeProgram = 602;
-    private const int SubTypeFunction = 603;
-    private const int SubTypeFunctionBlock = 604;
-    private const int SubTypeDutStruct = 606;
-    private const int SubTypeGvl = 615;
-
-    // IECLanguageTypes.IECLANGUAGE_ST — the implementation-language constant CreateChild expects as its
-    // vInfo parameter for new POUs (infosys.beckhoff.com/content/1033/tc3_automationinterface/242861707.html).
-    // Structured Text is the only language this server generates/edits.
-    private const int IecLanguageStructuredText = 1;
-
     public Task<PlcTreeNode?> GetProjectTreeAsync(string? treePath, int maxDepth, CancellationToken ct) =>
         RunAsync(() =>
         {
@@ -367,39 +351,51 @@ public sealed partial class XaeShellSession : IAsyncDisposable
 
     public Task<PlcObjectCreationResult> CreatePlcObjectAsync(
         string parentTreePath, string name, string kind, string? pouType, string? returnType, string safetyReason, CancellationToken ct) =>
+        CreatePlcObjectAsync(parentTreePath, name, kind, new PlcObjectCreateOptions(PouType: pouType, ReturnType: returnType), safetyReason, ct);
+
+    /// <summary>
+    /// Creates a PLC object with ITcSmTreeItem.CreateChild: one call both writes the file and registers it with
+    /// the IDE (GUID and .xti in sync), which is why objects are never created by writing template files. The
+    /// kind and its vInfo come from <see cref="PlcObjectKinds"/>; a property's Get/Set are separate calls,
+    /// because TwinCAT creates a property without them.
+    /// </summary>
+    public Task<PlcObjectCreationResult> CreatePlcObjectAsync(
+        string parentTreePath, string name, string kind, PlcObjectCreateOptions options, string safetyReason, CancellationToken ct) =>
         RunAsync(() =>
         {
+            string? newTreePath = null;
+            var children = new List<string>();
             try
             {
-                var subType = ResolveSubType(kind, pouType);
                 var parent = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", parentTreePath)!;
+                var parentType = TryGetInt(() => Convert.ToInt32(ComGet(parent, "ItemType")));
+                var subType = PlcObjectKinds.Resolve(kind, options.PouType, parentType);
+                var calls = PlcObjectKinds.Plan(subType, name, options);
 
-                // vInfo is CreateChild's optional VARIANT parameter, per Beckhoff's "Accessing,
-                // creating and handling PLC POUs" reference: the IEC implementation language for
-                // programs/function blocks; for functions a two-element array of [language, return
-                // type] — both required there; "not provided" (VT_EMPTY via null) for kinds that
-                // don't take one, where an explicit 0 could be misread as a language/template selector.
-                object? vInfo = subType switch
-                {
-                    SubTypeFunction => new object[] { IecLanguageStructuredText, returnType ?? "BOOL" },
-                    SubTypeProgram or SubTypeFunctionBlock => IecLanguageStructuredText,
-                    _ => null,
-                };
-
-                // A single CreateChild call both writes the file and registers it with the IDE
-                // (correct GUID/.xti sync) — which is why object creation goes through the
-                // Automation Interface rather than writing template files to disk.
-                var child = ComInvoke(parent, "CreateChild", name, subType, "", vInfo)!;
-                var newTreePath = TryGetString(() => (string)ComGet(child, "PathName")!) ?? $"{parentTreePath}^{name}";
+                var child = ComInvoke(parent, "CreateChild", calls[0].Name, calls[0].SubType, "", calls[0].VInfo)!;
+                newTreePath = TryGetString(() => (string)ComGet(child, "PathName")!) ?? $"{parentTreePath}^{name}";
                 var guid = TryGetGuidFromXml(child);
 
-                return new PlcObjectCreationResult(Applied: true, Succeeded: true, newTreePath, guid, safetyReason, Error: null);
+                foreach (var accessor in calls.Skip(1))
+                {
+                    var created = ComInvoke(child, "CreateChild", accessor.Name, accessor.SubType, "", accessor.VInfo)!;
+                    children.Add(TryGetString(() => (string)ComGet(created, "PathName")!) ?? $"{newTreePath}^{accessor.Name}");
+                }
+
+                return new PlcObjectCreationResult(Applied: true, Succeeded: true, newTreePath, guid, safetyReason, Error: null,
+                    Kind: PlcObjectKinds.Describe(subType), Children: children.Count > 0 ? children : null);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                return new PlcObjectCreationResult(Applied: true, Succeeded: false, TreePath: null, Guid: null, safetyReason, ex.Message);
+                // A property may exist while one of its accessors failed: report what was made so it can be fixed or deleted.
+                return new PlcObjectCreationResult(Applied: newTreePath is not null, Succeeded: false, newTreePath, Guid: null, safetyReason,
+                    UnwrapComMessage(ex), Children: children.Count > 0 ? children : null);
             }
         });
+
+    /// <summary>TwinCAT's CreateChild errors name the parent and child types; strip the reflection wrapper around them.</summary>
+    private static string UnwrapComMessage(Exception ex)
+        => (ex is System.Reflection.TargetInvocationException { InnerException: { } inner } ? inner : ex).Message;
 
     /// <summary>
     /// Resolves a tree path read-only (LookupTreeItem) and reports what it found — the COM error text
@@ -565,21 +561,6 @@ public sealed partial class XaeShellSession : IAsyncDisposable
         return (string.Join('^', segments[..3]), string.Join('^', segments[3..]));
     }
 
-    private static int ResolveSubType(string kind, string? pouType) => kind.Trim().ToLowerInvariant() switch
-    {
-        "folder" => SubTypeFolder,
-        "gvl" => SubTypeGvl,
-        "dut" => SubTypeDutStruct,
-        "pou" => (pouType ?? "Program").Trim().ToLowerInvariant() switch
-        {
-            "program" => SubTypeProgram,
-            "function" => SubTypeFunction,
-            "functionblock" or "function_block" or "fb" => SubTypeFunctionBlock,
-            _ => throw new ArgumentException($"Unknown POU type '{pouType}'. Expected 'Program', 'Function', or 'FunctionBlock'.", nameof(pouType)),
-        },
-        _ => throw new ArgumentException($"Unknown object kind '{kind}'. Expected 'Folder', 'Pou', 'Gvl', or 'Dut'.", nameof(kind)),
-    };
-
     private static PlcTreeNode WalkTree(object sysManager, object item, int remainingDepth)
     {
         // Convert.ToInt32 rather than a direct cast: numeric properties come back as whatever VARTYPE
@@ -632,24 +613,12 @@ public sealed partial class XaeShellSession : IAsyncDisposable
     }
 
     internal static string DescribeTreeItemKind(int type, int subType) =>
-        DescribeSubType(type >= 600 && type <= 699 ? type : subType);
+        PlcObjectKinds.Describe(type >= 600 && type <= 699 ? type : subType);
 
     private static string MissingPlcAspect(string treePath, string aspect) =>
         $"'{treePath}' does not expose its {aspect} COM interface. If this is a valid PLC object, " +
         $"check COM interface registration and use an MCP process matching XAE bitness. " +
         $"Current MCP process: {IntPtr.Size * 8}-bit. No source was changed.";
-
-    private static string DescribeSubType(int subType) => subType switch
-    {
-        SubTypeFolder => "Folder",
-        SubTypeProgram => "Program",
-        SubTypeFunction => "Function",
-        SubTypeFunctionBlock => "FunctionBlock",
-        SubTypeGvl => "Gvl",
-        SubTypeDutStruct => "Dut",
-        0 => "Unknown",
-        _ => $"Other({subType})",
-    };
 
     private static string? TryGetGuidFromXml(object item)
     {

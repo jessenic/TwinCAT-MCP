@@ -30,7 +30,15 @@ public sealed record PlcTreeNode(string Name, string TreePath, string Kind, IRea
 /// IDE (correct GUID/.xti sync), so <see cref="TreePath"/> and <see cref="Guid"/> reflect the real,
 /// IDE-recognized object.
 /// </summary>
-public sealed record PlcObjectCreationResult(bool Applied, bool Succeeded, string? TreePath, string? Guid, string SafetyReason, string? Error);
+public sealed record PlcObjectCreationResult(
+    bool Applied,
+    bool Succeeded,
+    string? TreePath,
+    string? Guid,
+    string SafetyReason,
+    string? Error,
+    string? Kind = null,
+    IReadOnlyList<string>? Children = null);
 
 /// <summary>
 /// Result of resolving a tree path via LookupTreeItem without touching anything — used by mutation

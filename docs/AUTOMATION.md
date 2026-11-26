@@ -23,6 +23,29 @@ TcAutomation is not added as a dependency or vendored into this repository.
 The existing source editing, PLC object CRUD/PLCopen import/export, build/clean,
 save, configuration activation and restart tools remain available.
 
+### PLC objects and members
+
+`create_plc_object` creates any of these kinds; the parent decides where it goes:
+
+| Kind | Parent | Options |
+|---|---|---|
+| `Folder`, `Program`, `Function`, `FunctionBlock` | project node or folder | `returnType` (function), `extends`, `implements` (program, FB) |
+| `Interface` | project node or folder | `extends` |
+| `Struct`, `Enum`, `Union`, `Gvl`, `ParameterList` | project node or folder | `declaration` (complete text) |
+| `Alias` | project node or folder | `baseType` (e.g. `STRING(80)`) or `declaration` |
+| `Action` | program or FB | |
+| `Method` | program, FB or interface | `returnType`, `accessModifier` |
+| `Property` | program, FB or interface | `returnType` (required), `accessModifier`, `accessors` (`GetSet` default, `Get`, `Set`, `None`) |
+| `PropertyGet`, `PropertySet` | property | `accessModifier` |
+| `Transition` | SFC program or FB | |
+
+TwinCAT creates a property without its Get and Set, so the tool adds them and returns
+their tree paths in `Children`. Write member code with `write_plc_object_declaration` /
+`write_plc_object_implementation` on the returned paths (for example
+`...^FB_Motor^P_Speed^Get`), then save. `pouType` with kind `Pou`, and `Dut`, still work.
+The arguments TwinCAT expects for each kind were checked against TwinCAT 3.1.4026 in both
+the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
+
 ## Results, dry runs and persistence
 
 Every mutation is audited with its operation and target. New mutations return:

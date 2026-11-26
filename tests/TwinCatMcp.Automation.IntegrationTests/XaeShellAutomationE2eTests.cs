@@ -230,6 +230,121 @@ public sealed class XaeShellAutomationE2eTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// Creates every object kind beyond plain POUs (interface members, methods, properties with Get/Set,
+    /// actions, EXTENDS/IMPLEMENTS, enum/alias/union declarations), writes code into the members, and
+    /// requires the PLC project to build: the vInfo shapes in PlcObjectKinds are only right if TwinCAT
+    /// both accepts them and produces compilable objects.
+    /// </summary>
+    [XaeShellE2eFact]
+    public async Task MembersAndTypes_CreateWriteAndBuild()
+    {
+        var session = _session!;
+        var solution = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROJECT")!;
+        string? plcRoot = null;
+        var createdFolder = false;
+        try
+        {
+            Assert.True((await session.OpenProjectAsync(solution, CancellationToken.None)).Open);
+            var tree = await session.GetProjectTreeAsync(null, 2, CancellationToken.None);
+            plcRoot = tree!.Children.First().Children.First(c => c.TreePath.EndsWith(" Project", StringComparison.OrdinalIgnoreCase)).TreePath;
+
+            if ((await session.ValidateTreePathAsync($"{plcRoot}^McpMembers", CancellationToken.None)).Exists)
+                Assert.True((await session.DeletePlcObjectAsync($"{plcRoot}^McpMembers", "e2e", CancellationToken.None)).Succeeded);
+
+            var folder = await session.CreatePlcObjectAsync(plcRoot, "McpMembers", "Folder", new PlcObjectCreateOptions(), "e2e", CancellationToken.None);
+            Assert.True(folder.Succeeded, folder.Error);
+            createdFolder = true;
+            var root = folder.TreePath!;
+
+            async Task<PlcObjectCreationResult> Create(string parent, string name, string kind, PlcObjectCreateOptions options)
+            {
+                var result = await session.CreatePlcObjectAsync(parent, name, kind, options, "e2e", CancellationToken.None);
+                _output.WriteLine($"{kind,-14} {name,-12} -> {result.TreePath} [{result.Kind}] {string.Join(", ", result.Children ?? [])} {result.Error}");
+                Assert.True(result.Succeeded, $"Create {kind} {name} failed: {result.Error}");
+                return result;
+            }
+
+            async Task Write(string path, bool implementation, string text)
+            {
+                var result = await session.WritePlcObjectCodeAsync(path, implementation, text, dryRun: false, "e2e", CancellationToken.None);
+                Assert.True(result.Succeeded, $"Write {(implementation ? "implementation" : "declaration")} of {path} failed: {result.Error}");
+            }
+
+            // Interface with a method and a property (Get/Set are interface accessors).
+            var itf = await Create(root, "I_McpTest", "Interface", new());
+            await Create(itf.TreePath!, "M_Check", "Method", new(ReturnType: "BOOL"));
+            var itfProp = await Create(itf.TreePath!, "P_Value", "Property", new(ReturnType: "INT"));
+            Assert.Equal("InterfaceProperty", itfProp.Kind);
+            Assert.Equal(2, itfProp.Children?.Count);
+
+            // Base FB, then an FB that extends it and implements the interface.
+            await Create(root, "FB_McpBase", "FunctionBlock", new());
+            var fb = await Create(root, "FB_McpTest", "FunctionBlock", new(Extends: "FB_McpBase", Implements: "I_McpTest"));
+            var fbCode = await session.ReadPlcObjectCodeAsync(fb.TreePath!, CancellationToken.None);
+            Assert.Contains("EXTENDS FB_McpBase", fbCode.Declaration);
+            Assert.Contains("IMPLEMENTS I_McpTest", fbCode.Declaration);
+            await Write(fb.TreePath!, false, "FUNCTION_BLOCK FB_McpTest EXTENDS FB_McpBase IMPLEMENTS I_McpTest\r\nVAR\r\n\tnValue : INT;\r\nEND_VAR\r\n");
+
+            var check = await Create(fb.TreePath!, "M_Check", "Method", new(ReturnType: "BOOL", AccessModifier: "PUBLIC"));
+            await Write(check.TreePath!, true, "M_Check := nValue > 0;\r\n");
+            var prop = await Create(fb.TreePath!, "P_Value", "Property", new(ReturnType: "INT"));
+            Assert.Equal(2, prop.Children?.Count);
+            await Write(prop.Children![0], true, "P_Value := nValue;\r\n");
+            await Write(prop.Children![1], true, "nValue := P_Value;\r\n");
+            var helper = await Create(fb.TreePath!, "M_Helper", "Method", new(AccessModifier: "PRIVATE"));
+            Assert.Contains("METHOD PRIVATE M_Helper", (await session.ReadPlcObjectCodeAsync(helper.TreePath!, CancellationToken.None)).Declaration);
+            var reset = await Create(fb.TreePath!, "A_Reset", "Action", new());
+            await Write(reset.TreePath!, true, "nValue := 0;\r\n");
+
+            // A program with an action, a method and a get-only property.
+            var prg = await Create(root, "PRG_McpTest", "Program", new());
+            await Write(prg.TreePath!, false, "PROGRAM PRG_McpTest\r\nVAR\r\n\tfbTest : FB_McpTest;\r\n\teMode : E_McpMode;\r\n\tsName : T_McpName;\r\nEND_VAR\r\n");
+            await Write(prg.TreePath!, true, "fbTest();\r\nIF fbTest.M_Check() THEN\r\n\tfbTest.A_Reset();\r\nEND_IF\r\n");
+            await Create(prg.TreePath!, "A_Step", "Action", new());
+            await Create(prg.TreePath!, "M_Init", "Method", new(ReturnType: "DINT"));
+            var getOnly = await Create(prg.TreePath!, "P_Ready", "Property", new(ReturnType: "BOOL", Accessors: "Get"));
+            Assert.Single(getOnly.Children!);
+            await Write(getOnly.Children![0], true, "P_Ready := TRUE;\r\n");
+
+            // Types with declarations given at creation.
+            await Create(root, "E_McpMode", "Enum", new(Declaration: "{attribute 'qualified_only'}\r\nTYPE E_McpMode :\r\n(\r\n\tIdle := 0,\r\n\tRun\r\n);\r\nEND_TYPE\r\n"));
+            await Create(root, "T_McpName", "Alias", new(BaseType: "STRING(20)"));
+            await Create(root, "U_McpTest", "Union", new(Declaration: "TYPE U_McpTest :\r\nUNION\r\n\tnWord : WORD;\r\n\taBytes : ARRAY[0..1] OF BYTE;\r\nEND_UNION\r\nEND_TYPE\r\n"));
+            await Create(root, "ST_McpTest", "Struct", new());
+
+            var membersTree = await session.GetProjectTreeAsync(fb.TreePath!, 2, CancellationToken.None);
+            var kinds = membersTree!.Children.Select(c => $"{c.Name}:{c.Kind}").ToArray();
+            _output.WriteLine("FB_McpTest children: " + string.Join(", ", kinds));
+            Assert.Contains("M_Check:Method", kinds);
+            Assert.Contains("P_Value:Property", kinds);
+            Assert.Contains("A_Reset:Action", kinds);
+            Assert.Contains(membersTree.Children.Single(c => c.Name == "P_Value").Children, c => c.Kind == "PropertyGet");
+
+            var build = await session.BuildAsync(null, CancellationToken.None);
+            Assert.True(build.Succeeded, $"Build reported {build.ErrorCount} error(s): " +
+                string.Join(" | ", build.Errors.Where(e => e.Severity == "Error").Take(8).Select(e => e.Description)));
+
+            Assert.True((await session.DeletePlcObjectAsync(root, "e2e", CancellationToken.None)).Succeeded);
+            createdFolder = false;
+            await session.SaveAllAsync("e2e", CancellationToken.None);
+        }
+        finally
+        {
+            if (createdFolder && plcRoot is not null)
+            {
+                try
+                {
+                    await session.DeletePlcObjectAsync($"{plcRoot}^McpMembers", "e2e", CancellationToken.None);
+                    await session.SaveAllAsync("e2e", CancellationToken.None);
+                }
+                catch { /* best effort */ }
+            }
+
+            await session.CloseProjectAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
     /// Regression coverage for ActivateConfiguration's verification (the fix for "reports success even
     /// when a build fails"): inject a deliberate compile error into a POU that a program actually
     /// instantiates (so the PLC compiler compiles it), then assert that activating reports NOT-success

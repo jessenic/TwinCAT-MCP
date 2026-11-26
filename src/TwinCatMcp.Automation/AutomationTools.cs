@@ -164,18 +164,29 @@ public static class AutomationTools
         CancellationToken cancellationToken = default)
         => Serialize(await session.GetProjectTreeAsync(treePath, maxDepth, cancellationToken));
 
-    [McpServerTool, Description("Creates a new POU/GVL/DUT/folder INSIDE the open project's tree via the Automation Interface — the only " +
+    [McpServerTool, Description("Creates a PLC object INSIDE the open project's tree via the Automation Interface — the only " +
         "way to create PLC objects: a single call both writes the file and registers it with the IDE (correct GUID/.xti sync), immediately " +
-        "visible to the IDE and build, no manual 'Add Existing Item' needed. " +
-        "Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to preview without creating anything.")]
+        "visible to the IDE and build, no manual 'Add Existing Item' needed. Kinds and their parent: " +
+        "Folder, Program, Function, FunctionBlock, Interface, Struct, Enum, Union, Alias, Gvl, ParameterList under the project node or a folder; " +
+        "Action, Method, Property (and Transition for SFC) under a program or function block; Method and Property under an interface " +
+        "(created as interface members); PropertyGet/PropertySet under a property. A Property gets its Get and Set by default (see accessors); " +
+        "their paths are returned in Children. Code is ST; fill in declarations and bodies afterwards with WritePlcObjectDeclaration/" +
+        "WritePlcObjectImplementation on the returned TreePath (methods, actions and property Get/Set have their own tree paths). " +
+        "Save with SaveProject. Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to preview without creating anything.")]
     public static async Task<string> CreatePlcObject(
         XaeShellSession session,
         SafetyGate safety,
-        [Description("Tree path of the parent folder/project to create the object under, e.g. 'TIPC^MyPlcProject^MyPlcProject Project^POUs'.")] string parentTreePath,
-        [Description("The new object's name (must be a valid IEC 61131-3 identifier).")] string name,
-        [Description("Object kind: 'Folder', 'Pou', 'Gvl', or 'Dut'.")] string kind,
-        [Description("For kind='Pou' only: 'Program', 'Function', or 'FunctionBlock'. Defaults to 'Program'. Ignored for other kinds.")] string? pouType = null,
-        [Description("For pouType='Function' only: the function's return type (a PLC data type, e.g. 'BOOL', 'DINT', 'LREAL'). Defaults to 'BOOL'. Ignored otherwise.")] string? returnType = null,
+        [Description("Tree path of the parent, e.g. 'TIPC^MyPlcProject^MyPlcProject Project^POUs' for a POU, or '...^POUs^FB_Motor' for a method of FB_Motor.")] string parentTreePath,
+        [Description("The new object's name (a valid IEC 61131-3 identifier).")] string name,
+        [Description("Object kind: Folder, Program, Function, FunctionBlock, Interface, Struct, Enum, Union, Alias, Gvl, ParameterList, Action, Method, Property, PropertyGet, PropertySet or Transition. 'Pou' with pouType and 'Dut' (a struct) still work.")] string kind,
+        [Description("For kind='Pou' only: 'Program', 'Function', or 'FunctionBlock'. Defaults to 'Program'.")] string? pouType = null,
+        [Description("Function or method return type, or property / interface property data type (e.g. 'BOOL', 'LREAL', 'ST_Data'). Required for a property; a function defaults to BOOL; omit for a method with no return value.")] string? returnType = null,
+        [Description("Method, property or PropertyGet/PropertySet: PUBLIC, PRIVATE, PROTECTED or INTERNAL. Methods and properties default to PUBLIC.")] string? accessModifier = null,
+        [Description("Program, function block or interface to extend (EXTENDS).")] string? extends = null,
+        [Description("Program or function block: interface(s) to implement (IMPLEMENTS), comma-separated.")] string? implements = null,
+        [Description("Alias only: the aliased type, e.g. 'INT' or 'STRING(80)'.")] string? baseType = null,
+        [Description("Struct, Enum, Union, Alias, Gvl or ParameterList only: the complete declaration text (e.g. 'TYPE E_Mode :\\r\\n(\\r\\n\\teIdle,\\r\\n\\teRun\\r\\n);\\r\\nEND_TYPE\\r\\n'). Omit for TwinCAT's empty template.")] string? declaration = null,
+        [Description("Property only: which accessors to create — GetSet (default), Get, Set or None.")] string? accessors = null,
         [Description("If true, validate that parentTreePath resolves (read-only LookupTreeItem) and report the safety decision, without creating anything. Default false.")] bool dryRun = false,
         CancellationToken cancellationToken = default)
     {
@@ -192,7 +203,8 @@ public static class AutomationTools
         if (!decision.IsAllowed)
             return Serialize(new PlcObjectCreationResult(Applied: false, Succeeded: false, TreePath: null, Guid: null, decision.Reason, Error: null));
 
-        return Serialize(await session.CreatePlcObjectAsync(parentTreePath, name, kind, pouType, returnType, decision.Reason, cancellationToken));
+        var options = new PlcObjectCreateOptions(pouType, returnType, accessModifier, extends, implements, baseType, declaration, accessors);
+        return Serialize(await session.CreatePlcObjectAsync(parentTreePath, name, kind, options, decision.Reason, cancellationToken));
     }
 
     [McpServerTool, Description("Reads the declaration and implementation (ST) source of a PLC object (POU/GVL/DUT, or a method/property/action " +
