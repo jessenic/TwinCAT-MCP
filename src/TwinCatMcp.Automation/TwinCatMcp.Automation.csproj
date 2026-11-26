@@ -1,7 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\TwinCatMcp.Safety\TwinCatMcp.Safety.csproj" />
+    <ProjectReference Include="..\TwinCatMcp.Source\TwinCatMcp.Source.csproj" />
   </ItemGroup>
 
   <ItemGroup>

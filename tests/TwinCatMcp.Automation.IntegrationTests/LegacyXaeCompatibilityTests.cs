@@ -20,7 +20,8 @@ public class LegacyXaeCompatibilityTests
         => Assert.Equal(kind, XaeShellSession.DescribeTreeItemKind(type, subtype));
 
     [Theory]
-    [InlineData("<NWL><XmlArchive><Data/></XmlArchive></NWL>", "FBD/LD (NWL)")]
+    [InlineData("<NWL><XmlArchive><Data/></XmlArchive></NWL>", "FBD")]
+    [InlineData("<NWL><XmlArchive><Data><o><v n=\"DefaultViewMode\">\"Ld\"</v></o></Data></XmlArchive></NWL>", "LD")]
     [InlineData("\r\n  <SFC><XmlArchive/></SFC>", "SFC")]
     [InlineData("<CFC/>", "CFC")]
     [InlineData("nOut := nIn + 1;", null)]

@@ -9,6 +9,7 @@ namespace TwinCatMcp.Automation;
 /// <param name="BaseType">Alias only: the aliased type, e.g. INT or STRING(80).</param>
 /// <param name="Declaration">DUT, GVL, alias or parameter list only: the complete declaration text.</param>
 /// <param name="Accessors">Property only: GetSet (default), Get, Set or None.</param>
+/// <param name="Language">Implementation language: ST (default), FBD, LD, SFC, CFC or IL.</param>
 public sealed record PlcObjectCreateOptions(
     string? PouType = null,
     string? ReturnType = null,
@@ -17,7 +18,8 @@ public sealed record PlcObjectCreateOptions(
     string? Implements = null,
     string? BaseType = null,
     string? Declaration = null,
-    string? Accessors = null);
+    string? Accessors = null,
+    string? Language = null);
 
 /// <summary>One CreateChild call: tree item subtype and its vInfo argument.</summary>
 public sealed record PlcCreateCall(string Name, int SubType, object? VInfo);
@@ -134,22 +136,35 @@ public static class PlcObjectKinds
         return calls;
     }
 
+    /// <summary>IECLANGUAGETYPES value for a language name (Beckhoff Automation Interface enumeration).</summary>
+    public static int ResolveLanguage(string? language) => Clean(language)?.ToUpperInvariant().Replace(" ", "") switch
+    {
+        null or "ST" or "STRUCTUREDTEXT" => StructuredText,
+        "IL" or "INSTRUCTIONLIST" => 2,
+        "SFC" or "SEQUENTIALFUNCTIONCHART" => 3,
+        "FBD" or "FUNCTIONBLOCKDIAGRAM" => 4,
+        "CFC" or "CONTINUOUSFUNCTIONCHART" => 5,
+        "LD" or "LADDER" or "LADDERDIAGRAM" => 6,
+        _ => throw new ArgumentException($"Unknown language '{language}'. Expected ST, FBD, LD, SFC, CFC or IL.", nameof(language)),
+    };
+
     private static object? BuildVInfo(int subType, string name, PlcObjectCreateOptions o, string? access)
     {
+        var lang = ResolveLanguage(o.Language);
         switch (subType)
         {
             case Program or FunctionBlock:
                 var extends = Clean(o.Extends);
                 var implements = Clean(o.Implements);
                 if (extends is null && implements is null)
-                    return StructuredText;
-                var parts = new List<object> { StructuredText.ToString() };
+                    return lang;
+                var parts = new List<object> { lang.ToString() };
                 if (extends is not null) { parts.Add("Extends"); parts.Add(extends); }
                 if (implements is not null) { parts.Add("Implements"); parts.Add(implements); }
                 return parts.ToArray();
 
             case Function:
-                return new object[] { StructuredText, Clean(o.ReturnType) ?? "BOOL" };
+                return new object[] { lang, Clean(o.ReturnType) ?? "BOOL" };
 
             case Interface:
                 return Clean(o.Extends);
@@ -165,24 +180,26 @@ public static class PlcObjectKinds
                 return $"TYPE {name} : {baseType};\r\nEND_TYPE\r\n";
 
             case Action or Transition:
-                return StructuredText;
+                return lang;
 
             case Method:
                 var returnType = Clean(o.ReturnType);
-                return returnType is null && access is null
+                return returnType is null && access is null && lang == StructuredText
                     ? null
-                    : new object[] { StructuredText, returnType ?? "", access ?? "PUBLIC" };
+                    : new object[] { lang, returnType ?? "", access ?? "PUBLIC" };
 
             case Property:
                 return new object[]
                 {
-                    StructuredText,
+                    lang,
                     Clean(o.ReturnType) ?? throw new ArgumentException("A property needs returnType (its data type, e.g. INT).", nameof(o)),
                     access ?? "PUBLIC",
                 };
 
             case PropertyGet or PropertySet:
-                return access is null ? null : new object[] { StructuredText, access };
+                return access is null
+                    ? lang == StructuredText ? null : new object[] { lang }
+                    : new object[] { lang, access };
 
             case InterfaceMethod:
                 return Clean(o.ReturnType) is { } itfReturn ? new object[] { itfReturn } : null;

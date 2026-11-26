@@ -109,6 +109,32 @@ public sealed class PlcObjectKindsTests
         Assert.Null(Assert.Single(K.Plan(K.Struct, "ST", None)).VInfo);
     }
 
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData("ST", 1)]
+    [InlineData("il", 2)]
+    [InlineData("SFC", 3)]
+    [InlineData("FBD", 4)]
+    [InlineData("CFC", 5)]
+    [InlineData("Ladder", 6)]
+    [InlineData("LD", 6)]
+    public void Languages_map_to_iec_language_types(string? language, int expected)
+        => Assert.Equal(expected, K.ResolveLanguage(language));
+
+    [Fact]
+    public void Language_is_used_for_every_code_kind()
+    {
+        Assert.Equal(4, Assert.Single(K.Plan(K.FunctionBlock, "FB", new(Language: "FBD"))).VInfo);
+        Assert.Equal(new object[] { "6", "Extends", "FB_Base" }, (object[])Assert.Single(K.Plan(K.FunctionBlock, "FB", new(Language: "LD", Extends: "FB_Base"))).VInfo!);
+        Assert.Equal(new object[] { 6, "", "PUBLIC" }, (object[])Assert.Single(K.Plan(K.Method, "M", new(Language: "LD"))).VInfo!);
+        Assert.Equal(new object[] { 5, "INT", "PUBLIC" }, (object[])K.Plan(K.Property, "P", new(ReturnType: "INT", Language: "CFC"))[0].VInfo!);
+        Assert.Equal(3, Assert.Single(K.Plan(K.Action, "A", new(Language: "SFC"))).VInfo);
+    }
+
+    [Fact]
+    public void Unknown_language_is_rejected()
+        => Assert.Throws<ArgumentException>(() => K.Plan(K.Program, "P", new(Language: "Python")));
+
     [Fact]
     public void Invalid_access_modifier_is_rejected()
         => Assert.Throws<ArgumentException>(() => K.Plan(K.Method, "M", new(AccessModifier: "FRIEND")));

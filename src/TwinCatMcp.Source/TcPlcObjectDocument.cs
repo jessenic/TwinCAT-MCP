@@ -77,6 +77,18 @@ public sealed class TcPlcObjectDocument
     /// </summary>
     public string? GetImplementationLanguage() => _objectElement.Element("Implementation")?.Elements().FirstOrDefault()?.Name.LocalName;
 
+    /// <summary>
+    /// The XML of a graphical implementation (&lt;NWL&gt;, &lt;SFC&gt;, &lt;CFC&gt;, ...) — the same text XAE's ImplementationText
+    /// returns — or null for Structured Text and objects without a body.
+    /// </summary>
+    public string? GetGraphicalImplementationXml()
+    {
+        var body = _objectElement.Element("Implementation")?.Elements().FirstOrDefault();
+        return body is null || body.Name.LocalName.Equals("ST", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : body.ToString(SaveOptions.DisableFormatting);
+    }
+
     /// <summary>Readable name of an implementation language element (NWL is TwinCAT's FBD/LD network format).</summary>
     public static string DescribeLanguage(string language) => language.ToUpperInvariant() switch
     {

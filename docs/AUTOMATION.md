@@ -46,14 +46,26 @@ their tree paths in `Children`. Write member code with `write_plc_object_declara
 The arguments TwinCAT expects for each kind were checked against TwinCAT 3.1.4026 in both
 the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
 
-### Graphical languages
+### Graphical languages (FBD, LD, SFC, CFC)
 
-POUs written in FBD/LD (stored as `NWL`), SFC or CFC can be read but not rewritten.
-`read_plc_object_code` returns their body as TwinCAT's XML with `ImplementationLanguage`
-set (`FBD/LD (NWL)`, `SFC`, ...; `ST` for text), and `read_pou_source` reports the
-language from the file. Writing an implementation over a graphical body is refused by both
-the XAE and file-based tools, because ST text would replace the whole diagram; their
-declarations can still be written.
+- **Create**: `create_plc_object` takes `language` (`ST` default, `FBD`, `LD`, `SFC`, `CFC`,
+  `IL`) for programs, functions, function blocks, methods, actions, property accessors and
+  transitions.
+- **Read**: `read_plc_object_code` (XAE) and `read_pou_source` (file) report
+  `ImplementationLanguage` and an `ImplementationView`: the logic rendered as ST-like text.
+  FBD/LD networks become statements (`S=`/`R=` for set/reset coils, parallel LD branches as
+  `OR`, EN boxes and EXECUTE boxes as `IF ... THEN`), CFC becomes box calls and output
+  assignments traced through the connections, SFC an outline of steps, transitions and
+  jumps. CFC pins that use the block's default names are not stored in the project and are
+  shown as `in1`/`out1`. `search_plc_source` also searches these views.
+- **Edit**: read with `includeGraphicalXml=true`, edit the XML, and write it back with
+  `write_plc_object_implementation`. Only the same storage format is accepted (FBD and LD
+  are both `NWL`; `DefaultViewMode` picks the editor view); ST text never replaces a
+  diagram, and malformed XML is refused. PLCopen XML through `import_plc_object` is the
+  standard alternative for new logic; it lands at the path recorded in the file.
+
+The view was checked against about 400 real FBD, LD and CFC bodies from project
+repositories without a failure; it is for reading only, the XML stays authoritative.
 
 ### Mixed solutions and source scope
 

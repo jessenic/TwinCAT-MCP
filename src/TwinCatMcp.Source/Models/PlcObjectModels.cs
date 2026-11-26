@@ -16,7 +16,8 @@ public sealed record PlcObjectSource(
     string Guid,
     string Declaration,
     string? Implementation,
-    string? ImplementationLanguage);
+    string? ImplementationLanguage,
+    string? ImplementationView = null);
 
 public sealed record SearchHit(
     string Name,

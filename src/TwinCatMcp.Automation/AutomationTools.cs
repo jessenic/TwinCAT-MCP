@@ -187,6 +187,7 @@ public static class AutomationTools
         [Description("Alias only: the aliased type, e.g. 'INT' or 'STRING(80)'.")] string? baseType = null,
         [Description("Struct, Enum, Union, Alias, Gvl or ParameterList only: the complete declaration text (e.g. 'TYPE E_Mode :\\r\\n(\\r\\n\\teIdle,\\r\\n\\teRun\\r\\n);\\r\\nEND_TYPE\\r\\n'). Omit for TwinCAT's empty template.")] string? declaration = null,
         [Description("Property only: which accessors to create — GetSet (default), Get, Set or None.")] string? accessors = null,
+        [Description("Implementation language of a program, function, function block, method, action, property accessor or transition: ST (default), FBD, LD, SFC (programs/FBs), CFC or IL. Graphical bodies are edited with read/write_plc_object_implementation (see their descriptions) or PLCopen XML import.")] string? language = null,
         [Description("If true, validate that parentTreePath resolves (read-only LookupTreeItem) and report the safety decision, without creating anything. Default false.")] bool dryRun = false,
         CancellationToken cancellationToken = default)
     {
@@ -203,19 +204,26 @@ public static class AutomationTools
         if (!decision.IsAllowed)
             return Serialize(new PlcObjectCreationResult(Applied: false, Succeeded: false, TreePath: null, Guid: null, decision.Reason, Error: null));
 
-        var options = new PlcObjectCreateOptions(pouType, returnType, accessModifier, extends, implements, baseType, declaration, accessors);
+        var options = new PlcObjectCreateOptions(pouType, returnType, accessModifier, extends, implements, baseType, declaration, accessors, language);
         return Serialize(await session.CreatePlcObjectAsync(parentTreePath, name, kind, options, decision.Reason, cancellationToken));
     }
 
     [McpServerTool, Description("Reads the declaration and implementation (ST) source of a PLC object (POU/GVL/DUT, or a method/property/action " +
         "child item) from the open XAE session — the IDE's live in-memory text, which is the source of truth while a project is open. " +
         "PREFER this over the file-based ReadPouSource whenever an XAE session has the project open: on-disk .TcPOU files can be stale " +
-        "until the IDE saves. Implementation is null for GVLs/DUTs (declaration-only).")]
+        "until the IDE saves. Implementation is null for GVLs/DUTs (declaration-only). For FBD, LD, SFC and CFC bodies ImplementationLanguage " +
+        "names the language and ImplementationView renders the logic as ST-like text (networks as statements, S=/R= for set/reset coils, " +
+        "CFC as calls, SFC as steps/transitions); the stored XML is returned in Implementation only with includeGraphicalXml=true, which is " +
+        "what WritePlcObjectImplementation needs to edit a diagram.")]
     public static async Task<string> ReadPlcObjectCode(
         XaeShellSession session,
         [Description("Tree path of the object, as reported by GetProjectTree, e.g. 'TIPC^MyPlcProject^MyPlcProject Project^POUs^FB_Sample'.")] string treePath,
+        [Description("For a graphical (FBD/LD/SFC/CFC) body, also return its XML in Implementation (needed to edit it). Default false.")] bool includeGraphicalXml = false,
         CancellationToken cancellationToken = default)
-        => Serialize(await session.ReadPlcObjectCodeAsync(treePath, cancellationToken));
+    {
+        var result = await session.ReadPlcObjectCodeAsync(treePath, cancellationToken);
+        return Serialize(result.ImplementationView is not null && !includeGraphicalXml ? result with { Implementation = null } : result);
+    }
 
     [McpServerTool, Description("Replaces the declaration block (e.g. 'FUNCTION_BLOCK ...' header plus VAR sections) of a PLC object through " +
         "the open XAE session's Automation Interface — the change lands in the IDE's in-memory project, exactly as if typed in the editor. " +
@@ -241,11 +249,14 @@ public static class AutomationTools
         return Serialize(await session.WritePlcObjectCodeAsync(treePath, implementation: false, newDeclarationText, dryRun, decision.Reason, cancellationToken));
     }
 
-    [McpServerTool, Description("Replaces the implementation body (the executable ST code) of a POU through the open XAE session's Automation " +
+    [McpServerTool, Description("Replaces the implementation body (the executable code) of a POU, method, action or property accessor through the open XAE session's Automation " +
         "Interface — the change lands in the IDE's in-memory project, exactly as if typed in the editor. GVLs and DUTs have no implementation " +
         "and will be rejected. PREFER this over the file-based WritePouImplementation whenever an XAE session has the project open: direct " +
         "file edits are invisible to the IDE and get overwritten on its next save. REMEMBER: call SaveProject afterwards to persist to disk, " +
         "and BuildProject to validate. Pass dryRun=true to preview the change without writing anything. " +
+        "Graphical bodies (FBD/LD/SFC/CFC): write the edited XML from ReadPlcObjectCode(includeGraphicalXml=true) — same storage format only " +
+        "(FBD and LD share NWL; DefaultViewMode picks the editor view). ST text never replaces a diagram; malformed XML is refused. " +
+        "To create graphical logic from scratch, PLCopen XML via ImportPlcObject is an alternative (it lands at the path recorded in the file). " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log.")]
     public static async Task<string> WritePlcObjectImplementation(
         XaeShellSession session,

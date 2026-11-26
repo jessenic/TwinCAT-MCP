@@ -52,9 +52,10 @@ public sealed record TreePathValidation(bool Exists, string? TreePath, string? K
 /// the source of truth while a session is open. <see cref="Implementation"/> is null for items that
 /// have no executable body (GVLs/DUTs are declaration-only).
 /// </summary>
-/// <param name="ImplementationLanguage">"ST", or a graphical language ("FBD/LD (NWL)", "SFC", "CFC") whose Implementation is XML.</param>
+/// <param name="ImplementationLanguage">"ST", or a graphical language ("FBD", "LD", "SFC", "CFC") whose Implementation is XML.</param>
+/// <param name="ImplementationView">For a graphical body: its logic rendered as ST-like text (read-only).</param>
 public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string? Kind, string? Declaration, string? Implementation, string? Error,
-    string? ImplementationLanguage = null);
+    string? ImplementationLanguage = null, string? ImplementationView = null);
 
 /// <summary>
 /// Outcome of writing declaration/implementation text through the Automation Interface.

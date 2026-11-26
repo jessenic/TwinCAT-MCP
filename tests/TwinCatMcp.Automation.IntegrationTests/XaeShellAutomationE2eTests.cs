@@ -345,6 +345,91 @@ public sealed class XaeShellAutomationE2eTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// Graphical languages end to end: create POUs in FBD, LD, SFC and CFC (and an LD method), read their language
+    /// and rendered view, edit an FBD body through its XML, check that ST and malformed XML are refused, and build.
+    /// </summary>
+    [XaeShellE2eFact]
+    public async Task GraphicalLanguages_CreateReadEditAndBuild()
+    {
+        var session = _session!;
+        var solution = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROJECT")!;
+        string? plcRoot = null;
+        var createdFolder = false;
+        try
+        {
+            Assert.True((await session.OpenProjectAsync(solution, CancellationToken.None)).Open);
+            var tree = await session.GetProjectTreeAsync(null, 2, CancellationToken.None);
+            plcRoot = tree!.Children.First().Children.First(c => c.TreePath.EndsWith(" Project", StringComparison.OrdinalIgnoreCase)).TreePath;
+            if ((await session.ValidateTreePathAsync($"{plcRoot}^McpGraphical", CancellationToken.None)).Exists)
+                Assert.True((await session.DeletePlcObjectAsync($"{plcRoot}^McpGraphical", "e2e", CancellationToken.None)).Succeeded);
+
+            var folder = await session.CreatePlcObjectAsync(plcRoot, "McpGraphical", "Folder", new PlcObjectCreateOptions(), "e2e", CancellationToken.None);
+            Assert.True(folder.Succeeded, folder.Error);
+            createdFolder = true;
+            var root = folder.TreePath!;
+
+            async Task<string> Create(string parent, string name, string kind, PlcObjectCreateOptions options)
+            {
+                var result = await session.CreatePlcObjectAsync(parent, name, kind, options, "e2e", CancellationToken.None);
+                Assert.True(result.Succeeded, $"Create {name} failed: {result.Error}");
+                return result.TreePath!;
+            }
+
+            var fbd = await Create(root, "FB_McpFbd", "FunctionBlock", new(Language: "FBD"));
+            var ld = await Create(root, "FB_McpLd", "FunctionBlock", new(Language: "LD"));
+            var ldMethod = await Create(ld, "M_Ld", "Method", new(Language: "LD", ReturnType: "BOOL"));
+            var sfc = await Create(root, "PRG_McpSfc", "Program", new(Language: "SFC"));
+            var cfc = await Create(root, "PRG_McpCfc", "Program", new(Language: "CFC"));
+
+            foreach (var (path, language) in new[] { (fbd, "FBD"), (ld, "LD"), (ldMethod, "LD"), (sfc, "SFC"), (cfc, "CFC") })
+            {
+                var code = await session.ReadPlcObjectCodeAsync(path, CancellationToken.None);
+                _output.WriteLine($"{path}: {code.ImplementationLanguage}\n{code.ImplementationView}");
+                Assert.Equal(language, code.ImplementationLanguage);
+                Assert.NotNull(code.ImplementationView);
+            }
+            Assert.Contains("INITIAL_STEP Init", (await session.ReadPlcObjectCodeAsync(sfc, CancellationToken.None)).ImplementationView);
+
+            // Edit the FBD body through its XML: give the first network a title.
+            var xml = (await session.ReadPlcObjectCodeAsync(fbd, CancellationToken.None)).Implementation!;
+            var edited = xml.Replace("<v n=\"Title\">\"\"</v>", "<v n=\"Title\">\"Edited by MCP\"</v>");
+            Assert.NotEqual(xml, edited);
+            var write = await session.WritePlcObjectCodeAsync(fbd, implementation: true, edited, dryRun: false, "e2e", CancellationToken.None);
+            Assert.True(write.Succeeded, write.Error);
+            Assert.Contains("Network 1: Edited by MCP", (await session.ReadPlcObjectCodeAsync(fbd, CancellationToken.None)).ImplementationView);
+
+            var st = await session.WritePlcObjectCodeAsync(fbd, implementation: true, "x := 1;", dryRun: false, "e2e", CancellationToken.None);
+            Assert.False(st.Succeeded);
+            Assert.Contains("FBD", st.Error);
+            var broken = await session.WritePlcObjectCodeAsync(fbd, implementation: true, "<NWL><XmlArchive>", dryRun: false, "e2e", CancellationToken.None);
+            Assert.False(broken.Succeeded);
+            Assert.Contains("well-formed", broken.Error);
+
+            var build = await session.BuildAsync(null, CancellationToken.None);
+            Assert.True(build.Succeeded, $"Build reported {build.ErrorCount} error(s): " +
+                string.Join(" | ", build.Errors.Where(e => e.Severity == "Error").Take(8).Select(e => e.Description)));
+
+            Assert.True((await session.DeletePlcObjectAsync(root, "e2e", CancellationToken.None)).Succeeded);
+            createdFolder = false;
+            await session.SaveAllAsync("e2e", CancellationToken.None);
+        }
+        finally
+        {
+            if (createdFolder && plcRoot is not null)
+            {
+                try
+                {
+                    await session.DeletePlcObjectAsync($"{plcRoot}^McpGraphical", "e2e", CancellationToken.None);
+                    await session.SaveAllAsync("e2e", CancellationToken.None);
+                }
+                catch { /* best effort */ }
+            }
+
+            await session.CloseProjectAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
     /// Regression coverage for ActivateConfiguration's verification (the fix for "reports success even
     /// when a build fails"): inject a deliberate compile error into a POU that a program actually
     /// instantiates (so the PLC compiler compiles it), then assert that activating reports NOT-success

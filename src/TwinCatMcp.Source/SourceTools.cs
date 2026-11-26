@@ -43,14 +43,18 @@ public static class SourceTools
     }
 
     [McpServerTool, Description("Reads the full declaration (and, for POUs, implementation) source text of a PLC object, identified by name or GUID, from its file on disk. " +
+        "For FBD, LD, SFC and CFC bodies, ImplementationLanguage names the language and ImplementationView renders the logic as ST-like text " +
+        "(networks as statements, S=/R= for set/reset coils, CFC as calls); pass includeGraphicalXml=true for the stored XML. " +
         "While an XAE session has the project open, the on-disk file can lag the IDE's unsaved state — prefer ReadPlcObjectCode there.")]
     public static string ReadPouSource(
         PlcProjectIndex index,
         [Description("The object's name (e.g. 'MAIN') or GUID (with or without braces).")] string nameOrGuid,
-        [Description("Disambiguation hint when multiple objects share a name: Pou, Gvl, or Dut.")] string? kind = null)
+        [Description("Disambiguation hint when multiple objects share a name: Pou, Gvl, or Dut.")] string? kind = null,
+        [Description("For a graphical body, also return its XML in Implementation. Default false.")] bool includeGraphicalXml = false)
     {
         var summary = ResolveSingle(index, nameOrGuid, ParseKind(kind));
         var doc = TcPlcObjectDocument.Load(index.ResolvePath(summary));
+        var graphical = doc.GetGraphicalImplementationXml();
 
         var source = new PlcObjectSource(
             Name: doc.Name,
@@ -58,8 +62,9 @@ public static class SourceTools
             RelativePath: summary.RelativePath,
             Guid: doc.Guid,
             Declaration: doc.GetDeclarationText(),
-            Implementation: doc.GetImplementationText(),
-            ImplementationLanguage: doc.GetImplementationLanguage());
+            Implementation: graphical is null ? doc.GetImplementationText() : includeGraphicalXml ? graphical : null,
+            ImplementationLanguage: graphical is null ? doc.GetImplementationLanguage() : GraphicalCodeRenderer.LanguageOf(graphical),
+            ImplementationView: GraphicalCodeRenderer.Render(graphical));
 
         return Serialize(source);
     }
@@ -95,6 +100,9 @@ public static class SourceTools
             CollectHits(hits, summary, "Declaration", doc.GetDeclarationText(), matcher, maxResults);
             if (doc.GetImplementationText() is { } implementation)
                 CollectHits(hits, summary, "Implementation", implementation, matcher, maxResults);
+            else if (GraphicalCodeRenderer.Render(doc.GetGraphicalImplementationXml()) is { } view)
+                // FBD/LD/SFC/CFC: search the rendered logic, so variables used in diagrams are found too.
+                CollectHits(hits, summary, "ImplementationView", view, matcher, maxResults);
         }
 
         return Serialize(hits);

@@ -454,7 +454,8 @@ public sealed partial class XaeShellSession : IAsyncDisposable
                             : MissingPlcAspect(treePath, "declaration/implementation"));
 
                 return new PlcObjectCodeResult(Succeeded: true, treePath, kind, declaration, implementation, Error: null,
-                    ImplementationLanguage: implementation is null ? null : GraphicalLanguage(implementation) ?? "ST");
+                    ImplementationLanguage: implementation is null ? null : GraphicalLanguage(implementation) ?? "ST",
+                    ImplementationView: TwinCatMcp.Source.GraphicalCodeRenderer.Render(implementation));
             }
             catch (Exception ex)
             {
@@ -463,22 +464,13 @@ public sealed partial class XaeShellSession : IAsyncDisposable
         });
 
     /// <summary>
-    /// The language of a graphical implementation (TwinCAT returns those as XML whose root names the language:
-    /// NWL for FBD/LD networks, SFC, CFC, ...), or null for Structured Text, which never starts with a tag.
+    /// The language of a graphical implementation (FBD or LD for NWL networks, SFC, CFC), or null for Structured
+    /// Text. TwinCAT returns graphical bodies as XML whose root tag is the storage format; ST never starts with a tag.
     /// </summary>
-    internal static string? GraphicalLanguage(string? implementationText)
-    {
-        if (string.IsNullOrEmpty(implementationText))
-            return null;
-        var text = implementationText.TrimStart();
-        if (!text.StartsWith('<') || text.StartsWith("<!", StringComparison.Ordinal) || text.StartsWith("<?", StringComparison.Ordinal))
-            return null;
-        var end = 1;
-        while (end < text.Length && char.IsLetterOrDigit(text[end]))
-            end++;
-        var tag = text[1..end];
-        return tag.Length == 0 ? null : tag.ToUpperInvariant() == "NWL" ? "FBD/LD (NWL)" : tag.ToUpperInvariant();
-    }
+    internal static string? GraphicalLanguage(string? implementationText) => TwinCatMcp.Source.GraphicalCodeRenderer.LanguageOf(implementationText);
+
+    /// <summary>The storage format of a graphical body (NWL holds both FBD and LD), or null for ST.</summary>
+    private static string? StorageFormat(string? implementationText) => TwinCatMcp.Source.GraphicalCodeRenderer.RootTag(implementationText)?.ToUpperInvariant();
 
     public Task<PlcCodeWriteResult> WritePlcObjectCodeAsync(
         string treePath, bool implementation, string newText, bool dryRun, string safetyReason, CancellationToken ct) =>
@@ -501,11 +493,24 @@ public sealed partial class XaeShellSession : IAsyncDisposable
                     if (item is not ITcPlcImplementation impl)
                         return Fail(MissingPlcAspect(treePath, "implementation (GVLs/DUTs/folders have no executable body)"));
                     previous = RetryIfComBusy(() => impl.ImplementationText);
-                    // A graphical body (FBD/LD networks, SFC, CFC) comes back as XML; writing ST text over it
-                    // would replace the whole diagram. Only ST bodies are editable through this tool.
-                    if (GraphicalLanguage(previous) is { } language)
-                        return Fail($"'{treePath}' is implemented in {language} (a graphical language, returned as XML). " +
-                            "Only Structured Text bodies can be written; the declaration can still be changed. Nothing was written.");
+                    // A graphical body (FBD/LD networks, SFC, CFC) comes back as XML. It may be replaced by XML in the
+                    // same storage format (read with includeGraphicalXml, edit, write back; FBD and LD are both NWL),
+                    // but never by ST text or another format, which would throw away the diagram.
+                    var currentFormat = StorageFormat(previous);
+                    var newFormat = StorageFormat(newText);
+                    if (currentFormat != newFormat)
+                        return Fail(currentFormat is not null
+                            ? $"'{treePath}' is implemented in {GraphicalLanguage(previous)}; its body can only be replaced with {currentFormat} XML " +
+                              "as returned by ReadPlcObjectCode with includeGraphicalXml=true (edit that XML), or with PLCopen XML via ImportPlcObject. Nothing was written."
+                            : $"'{treePath}' is implemented in ST; it cannot be given a {GraphicalLanguage(newText)} XML body. Nothing was written.");
+                    if (newFormat is not null)
+                    {
+                        try { System.Xml.Linq.XElement.Parse(newText.Trim()); }
+                        catch (System.Xml.XmlException ex)
+                        {
+                            return Fail($"The new {newFormat} body is not well-formed XML ({ex.Message}); nothing was written.");
+                        }
+                    }
                     if (!dryRun)
                         RetryIfComBusy(() => impl.ImplementationText = newText);
                 }
