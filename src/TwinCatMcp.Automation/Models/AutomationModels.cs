@@ -16,7 +16,8 @@ public sealed record BuildResult(bool Succeeded, int ErrorCount, int WarningCoun
 public sealed record BuildErrorInfo(string Severity, string Description, string? Project, string? FileName, int Line);
 
 /// <summary>One I/O device under the project's "I/O Configuration^I/O Devices" ('TIID') tree node.</summary>
-public sealed record IoDevice(string Name, bool Enabled);
+/// <param name="DisabledState">TwinCAT's DISABLED_STATE: 0 enabled, 1 disabled, 2 disabled because a parent is.</param>
+public sealed record IoDevice(string Name, bool Enabled, string? TreePath = null, int? ChildCount = null, int? DisabledState = null);
 
 /// <summary>Outcome of a gated automation operation — including the <see cref="TwinCatMcp.Safety.SafetyDecision"/> that gated it.</summary>
 public sealed record AutomationOperationResult(bool Applied, bool Succeeded, string? Error, string SafetyReason, string? Detail);
@@ -51,7 +52,9 @@ public sealed record TreePathValidation(bool Exists, string? TreePath, string? K
 /// the source of truth while a session is open. <see cref="Implementation"/> is null for items that
 /// have no executable body (GVLs/DUTs are declaration-only).
 /// </summary>
-public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string? Kind, string? Declaration, string? Implementation, string? Error);
+/// <param name="ImplementationLanguage">"ST", or a graphical language ("FBD/LD (NWL)", "SFC", "CFC") whose Implementation is XML.</param>
+public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string? Kind, string? Declaration, string? Implementation, string? Error,
+    string? ImplementationLanguage = null);
 
 /// <summary>
 /// Outcome of writing declaration/implementation text through the Automation Interface.

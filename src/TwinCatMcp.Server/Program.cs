@@ -59,27 +59,31 @@ builder.Services
     .WithToolsFromAssembly(typeof(TwinCatMcp.Source.SourceTools).Assembly)
     .WithToolsFromAssembly(typeof(TwinCatMcp.Runtime.RuntimeTools).Assembly)
     .WithToolsFromAssembly(typeof(TwinCatMcp.Automation.AutomationTools).Assembly)
-    .WithToolsFromAssembly(typeof(TwinCatMcp.Docs.DocsTools).Assembly);
+    .WithToolsFromAssembly(typeof(TwinCatMcp.Docs.DocsTools).Assembly)
+    .WithRequestFilters(filters => filters.AddCallToolFilter(TwinCatMcp.Server.ToolErrorFilter.Create));
 
 var host = builder.Build();
 
-// When a solution is opened in the XAE Shell, re-point the file-based source index at its folder so
-// Source tools follow the project actually being worked on (until then they index the startup cwd —
-// see ResolveProjectRoot). Wired here because Automation deliberately doesn't reference Source.
-// Best-effort: a re-root failure must never break the COM open flow.
+// When a solution is opened in the XAE Shell, re-point the file-based source index at it so Source tools
+// follow the project actually being worked on (until then they index the startup cwd — see
+// ResolveProjectRoot). Only the solution's own PLC project folders are scanned (PlcSourceScope): a
+// repository can hold old copies or other PLCs next to it, which made names ambiguous. Wired here because
+// Automation deliberately doesn't reference Source. Best-effort: a re-root failure must never break the COM
+// open flow.
 {
     var projectIndex = host.Services.GetRequiredService<PlcProjectIndex>();
     var shellSession = host.Services.GetRequiredService<XaeShellSession>();
     var startupLogger = host.Services.GetRequiredService<ILogger<Program>>();
-    shellSession.ProjectOpened += solutionDir =>
+    shellSession.ProjectOpened += solutionPath =>
     {
         try
         {
-            projectIndex.Reroot(solutionDir);
+            var solutionDir = Path.GetDirectoryName(solutionPath)!;
+            projectIndex.Reroot(solutionDir, PlcSourceScope.Directories(solutionPath));
         }
         catch (Exception ex)
         {
-            startupLogger.LogWarning(ex, "Could not re-root the PLC source index to '{SolutionDir}' — file-based tools keep indexing the previous root.", solutionDir);
+            startupLogger.LogWarning(ex, "Could not re-root the PLC source index to '{SolutionPath}' — file-based tools keep indexing the previous root.", solutionPath);
         }
     };
 }

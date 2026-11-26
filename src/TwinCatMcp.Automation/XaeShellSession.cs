@@ -99,8 +99,8 @@ public sealed partial class XaeShellSession : IAsyncDisposable
                 _attachedInstance = selected.Info;
                 _openProjectPath = selected.Info.SolutionPath;
                 _sysManager = null;
-                if (_openProjectPath is { } openPath && Path.GetDirectoryName(Path.GetFullPath(openPath)) is { } directory)
-                    ProjectOpened?.Invoke(directory);
+                if (_openProjectPath is { } openPath)
+                    ProjectOpened?.Invoke(Path.GetFullPath(openPath));
                 return new XaeShellConnection(true, false, _attachedInstance, _openProjectPath);
             }
             finally { foreach (var instance in instances) instance.Dispose(); }
@@ -128,8 +128,8 @@ public sealed partial class XaeShellSession : IAsyncDisposable
             _selectedTwinCatProject = null;
             ReleaseComObject(ref _sysManager);
             _openProjectPath = current;
-            if (current is not null && Path.GetDirectoryName(Path.GetFullPath(current)) is { } directory)
-                ProjectOpened?.Invoke(directory);
+            if (current is not null)
+                ProjectOpened?.Invoke(Path.GetFullPath(current));
         }
         _attachedInstance = _attachedInstance with { SolutionPath = current };
     }
@@ -143,7 +143,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable
     public bool IsProjectOpen => _openProjectPath is not null;
 
     /// <summary>
-    /// Raised (on the STA thread) with the opened solution's directory after a successful
+    /// Raised (on the STA thread) with the full path of the opened solution (or project file) after a successful
     /// open, attach or detected interactive solution change — lets the server re-point the file-based source index at the
     /// project actually being worked on (wired up in Program.cs; Automation doesn't reference Source).
     /// </summary>
@@ -173,8 +173,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable
             _selectedTwinCatProject = null;
             ReleaseComObject(ref _sysManager); // re-resolved lazily for the new project
 
-            if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } solutionDir)
-                ProjectOpened?.Invoke(solutionDir);
+            ProjectOpened?.Invoke(Path.GetFullPath(path));
 
             string? fullName = TryGetString(() => (string)dte.Solution.FullName);
             return new ProjectInfo(Open: true, path, fullName);
@@ -253,9 +252,24 @@ public sealed partial class XaeShellSession : IAsyncDisposable
                 var childCount = Convert.ToInt32(ComGet(root, "ChildCount"));
                 for (var i = 1; i <= childCount; i++)
                 {
-                    var child = ComGetIndexed(root, "Child", i)!;
-                    var disabled = (bool)ComGet(child, "Disabled")!;
-                    ioDevices.Add(new IoDevice((string)ComGet(child, "Name")!, Enabled: !disabled));
+                    // Disabled is a DISABLED_STATE number (0 enabled, 1 disabled, 2 parent disabled), not a
+                    // bool: unboxing it as bool threw on the first device and the whole list came back empty.
+                    // One unreadable device is skipped, not allowed to hide the others.
+                    try
+                    {
+                        var child = ComGetIndexed(root, "Child", i)!;
+                        var state = TryGetInt(() => Convert.ToInt32(ComGet(child, "Disabled")));
+                        ioDevices.Add(new IoDevice(
+                            (string)ComGet(child, "Name")!,
+                            Enabled: state == 0,
+                            TreePath: TryGetString(() => (string)ComGet(child, "PathName")!),
+                            ChildCount: TryGetInt(() => Convert.ToInt32(ComGet(child, "ChildCount"))),
+                            DisabledState: state));
+                    }
+                    catch (Exception ex) when (!IsComBusy(ex))
+                    {
+                        _logger.LogWarning(ex, "Could not read I/O device {Index} under TIID; skipping it.", i);
+                    }
                 }
                 devices = ioDevices;
             }
@@ -435,15 +449,36 @@ public sealed partial class XaeShellSession : IAsyncDisposable
 
                 if (declaration is null && implementation is null)
                     return new PlcObjectCodeResult(Succeeded: false, treePath, kind, Declaration: null, Implementation: null,
-                        Error: MissingPlcAspect(treePath, "declaration/implementation"));
+                        Error: kind is "ExternalType" or "ExternalTypes" or "LibraryReference" or "PlaceholderReference" or "LibraryManager" or "TmcFile" or "PlcTask" or "TaskProgramCall"
+                            ? $"'{treePath}' is a {kind} item, which has no source code."
+                            : MissingPlcAspect(treePath, "declaration/implementation"));
 
-                return new PlcObjectCodeResult(Succeeded: true, treePath, kind, declaration, implementation, Error: null);
+                return new PlcObjectCodeResult(Succeeded: true, treePath, kind, declaration, implementation, Error: null,
+                    ImplementationLanguage: implementation is null ? null : GraphicalLanguage(implementation) ?? "ST");
             }
             catch (Exception ex)
             {
                 return new PlcObjectCodeResult(Succeeded: false, treePath, Kind: null, Declaration: null, Implementation: null, ex.Message);
             }
         });
+
+    /// <summary>
+    /// The language of a graphical implementation (TwinCAT returns those as XML whose root names the language:
+    /// NWL for FBD/LD networks, SFC, CFC, ...), or null for Structured Text, which never starts with a tag.
+    /// </summary>
+    internal static string? GraphicalLanguage(string? implementationText)
+    {
+        if (string.IsNullOrEmpty(implementationText))
+            return null;
+        var text = implementationText.TrimStart();
+        if (!text.StartsWith('<') || text.StartsWith("<!", StringComparison.Ordinal) || text.StartsWith("<?", StringComparison.Ordinal))
+            return null;
+        var end = 1;
+        while (end < text.Length && char.IsLetterOrDigit(text[end]))
+            end++;
+        var tag = text[1..end];
+        return tag.Length == 0 ? null : tag.ToUpperInvariant() == "NWL" ? "FBD/LD (NWL)" : tag.ToUpperInvariant();
+    }
 
     public Task<PlcCodeWriteResult> WritePlcObjectCodeAsync(
         string treePath, bool implementation, string newText, bool dryRun, string safetyReason, CancellationToken ct) =>
@@ -466,6 +501,11 @@ public sealed partial class XaeShellSession : IAsyncDisposable
                     if (item is not ITcPlcImplementation impl)
                         return Fail(MissingPlcAspect(treePath, "implementation (GVLs/DUTs/folders have no executable body)"));
                     previous = RetryIfComBusy(() => impl.ImplementationText);
+                    // A graphical body (FBD/LD networks, SFC, CFC) comes back as XML; writing ST text over it
+                    // would replace the whole diagram. Only ST bodies are editable through this tool.
+                    if (GraphicalLanguage(previous) is { } language)
+                        return Fail($"'{treePath}' is implemented in {language} (a graphical language, returned as XML). " +
+                            "Only Structured Text bodies can be written; the declaration can still be changed. Nothing was written.");
                     if (!dryRun)
                         RetryIfComBusy(() => impl.ImplementationText = newText);
                 }
@@ -983,27 +1023,80 @@ catch (Exception ex)
         return _sysManager;
     }
 
+    /// <summary>
+    /// Every project in the solution with its name and file path, including projects inside solution folders.
+    /// Projects that refuse a property are skipped instead of failing the caller: a TwinCAT connectivity
+    /// project (OPC UA Server, .tcconnproj) throws NotImplementedException for FullName, which used to break
+    /// list_twincat_projects for a whole solution.
+    /// </summary>
+    internal static IEnumerable<(string Name, string Path, object Project)> EnumerateSolutionProjects(object dteObject)
+    {
+        const string SolutionFolderKind = "{66A26720-8FB5-11D2-AA7E-00C04F688DDE}";
+        var pending = new Stack<object>();
+        dynamic dte = dteObject;
+        dynamic projects = dte.Solution.Projects;
+        var count = TryGetInt(() => (int)projects.Count);
+        for (var i = count; i >= 1; i--)
+        {
+            var index = i;
+            if (TryGet(() => (object)projects.Item(index)) is { } project)
+                pending.Push(project);
+        }
+
+        while (pending.Count > 0)
+        {
+            dynamic project = pending.Pop();
+            if (string.Equals(TryGetString(() => (string)project.Kind), SolutionFolderKind, StringComparison.OrdinalIgnoreCase))
+            {
+                var items = TryGet(() => (object)project.ProjectItems);
+                var itemCount = items is null ? 0 : TryGetInt(() => (int)((dynamic)items).Count);
+                for (var i = itemCount; i >= 1; i--)
+                {
+                    var index = i;
+                    if (TryGet(() => (object)((dynamic)items!).Item(index).SubProject) is { } sub)
+                        pending.Push(sub);
+                }
+                continue;
+            }
+
+            var name = TryGetString(() => (string)project.Name);
+            var path = TryGetString(() => (string)project.FullName);
+            if (name is not null && path is not null)
+                yield return (name, path, project);
+        }
+    }
+
+    private static T? TryGet<T>(Func<T> read) where T : class
+    {
+        try { return read(); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
+    }
+
+    internal static IEnumerable<(string Name, string Path, object Project)> EnumerateTwinCatProjects(object dte)
+    {
+        foreach (var project in EnumerateSolutionProjects(dte))
+        {
+            if (project.Path.EndsWith(".tsproj", StringComparison.OrdinalIgnoreCase))
+                yield return project;
+        }
+    }
+
     private static object ResolveSysManager(dynamic dte, string? projectName = null)
     {
         // Prefer the project whose file is the TwinCAT system project (.tsproj) — Projects.Item(1)
         // alone would break the day the solution also contains a non-TwinCAT project.
-        dynamic projects = dte.Solution.Projects;
-        int projectCount = (int)projects.Count;
         dynamic? tcProject = null;
-        for (var i = 1; i <= projectCount; i++)
+        foreach (var candidate in EnumerateTwinCatProjects((object)dte))
         {
-            dynamic candidate = projects.Item(i);
-            var fullName = TryGetString(() => (string)candidate.FullName);
-            if (fullName is not null && fullName.EndsWith(".tsproj", StringComparison.OrdinalIgnoreCase) &&
-                (projectName is null || string.Equals((string)candidate.Name, projectName, StringComparison.OrdinalIgnoreCase)))
+            if (projectName is null || string.Equals(candidate.Name, projectName, StringComparison.OrdinalIgnoreCase))
             {
-                tcProject = candidate;
+                tcProject = candidate.Project;
                 break;
             }
         }
         if (tcProject is null && projectName is not null)
             throw new InvalidOperationException($"TwinCAT project '{projectName}' is no longer available. Select a project again.");
-        tcProject ??= projects.Item(1);
+        tcProject ??= dte.Solution.Projects.Item(1);
 
         // Beckhoff's documented Automation Interface pattern: the ITcSysManager IS the tsproj
         // project's automation object — `sysMan = (ITcSysManager)project.Object` (InfoSys

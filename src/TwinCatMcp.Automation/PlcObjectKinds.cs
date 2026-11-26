@@ -228,9 +228,11 @@ public static class PlcObjectKinds
         631 => "UmlClassDiagram",
         // Seen in a 4024 project's tree (not in Beckhoff's CreateChild table): read-only infrastructure nodes.
         650 => "TaskProgramCall",
+        651 => "ExternalType",
         652 => "ExternalTypes",
+        656 => "LibraryReference",
         653 => "TmcFile",
-        657 => "LibraryReference",
+        657 => "PlaceholderReference",
         InterfacePropertyGet => "InterfacePropertyGet",
         InterfacePropertySet => "InterfacePropertySet",
         0 => "Unknown",

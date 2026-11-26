@@ -93,6 +93,48 @@ public sealed class TcPlcObjectDocumentTests : IDisposable
         return path;
     }
 
+    // An FBD/LD POU as TwinCAT stores it: the body is an XML archive, not a CDATA text block.
+    private const string NwlPouXml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <TcPlcObject Version="1.1.0.1">
+          <POU Name="FB_Blink" Id="{55cc5a31-e281-415d-b4a1-08f47b0d9a8d}" SpecialFunc="None">
+            <Declaration><![CDATA[FUNCTION_BLOCK FB_Blink
+        VAR_INPUT
+        	IN: BOOL;
+        END_VAR
+        ]]></Declaration>
+            <Implementation>
+              <NWL>
+                <XmlArchive><Data><o xml:space="preserve" t="NWLImplementationObject"><v n="DefaultViewMode">"Fbd"</v></o></Data></XmlArchive>
+              </NWL>
+            </Implementation>
+          </POU>
+        </TcPlcObject>
+        """;
+
+    [Fact]
+    public void Graphical_implementation_reports_its_language_and_refuses_st_writes()
+    {
+        var path = WriteFixture("FB_Blink.TcPOU", NwlPouXml);
+        var doc = TcPlcObjectDocument.Load(path);
+
+        Assert.Equal("NWL", doc.GetImplementationLanguage());
+        Assert.Null(doc.GetImplementationText());
+        var ex = Assert.Throws<InvalidDataException>(() => doc.SetImplementationText("Q := IN;"));
+        Assert.Contains("FBD/LD", ex.Message);
+
+        doc.SetDeclarationText("FUNCTION_BLOCK FB_Blink\nVAR_INPUT\n\tIN: BOOL;\n\tbEnable: BOOL;\nEND_VAR\n");
+        Assert.Contains("bEnable", doc.GetDeclarationText());
+    }
+
+    [Fact]
+    public void St_implementation_reports_st()
+    {
+        var doc = TcPlcObjectDocument.Load(WriteFixture("MAIN.TcPOU", MainPouXml));
+
+        Assert.Equal("ST", doc.GetImplementationLanguage());
+    }
+
     [Fact]
     public void Load_reads_name_guid_and_kind_from_a_POU()
     {

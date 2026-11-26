@@ -14,6 +14,7 @@ public sealed class PlcProjectIndex : IDisposable
         Enum.GetValues<PlcObjectKind>().Select(k => k.FileExtension()).ToArray();
 
     private volatile string _projectRoot;
+    private volatile IReadOnlyList<string> _scanRoots;
     private readonly object _refreshLock = new();
     private FileSystemWatcher? _watcher;
     private ConcurrentDictionary<string, PlcObjectSummary> _byRelativePath = new();
@@ -28,10 +29,14 @@ public sealed class PlcProjectIndex : IDisposable
         if (!Directory.Exists(_projectRoot))
             throw new DirectoryNotFoundException($"PLC project root not found: '{_projectRoot}'");
 
+        _scanRoots = [_projectRoot];
         TryStartWatcher();
     }
 
     public string ProjectRoot => _projectRoot;
+
+    /// <summary>The folders actually scanned: the open solution's PLC project folders, or the root itself.</summary>
+    public IReadOnlyList<string> ScanRoots => _scanRoots;
 
     /// <summary>All indexed objects, refreshing the cache first if files have changed since the last build.</summary>
     public IReadOnlyCollection<PlcObjectSummary> All()
@@ -75,7 +80,11 @@ public sealed class PlcProjectIndex : IDisposable
     /// Shell, so the file-based tools follow the project actually being worked on instead of staying
     /// on the process's startup working directory. No-op if the root is unchanged.
     /// </summary>
-    public void Reroot(string projectRoot)
+    /// <param name="scanRoots">
+    /// Folders to scan under the root (see <see cref="PlcSourceScope"/>); null scans the whole root. Object paths
+    /// stay relative to <paramref name="projectRoot"/>.
+    /// </param>
+    public void Reroot(string projectRoot, IReadOnlyList<string>? scanRoots = null)
     {
         if (string.IsNullOrWhiteSpace(projectRoot))
             throw new ArgumentException("Project root must not be empty.", nameof(projectRoot));
@@ -86,12 +95,20 @@ public sealed class PlcProjectIndex : IDisposable
 
         lock (_refreshLock)
         {
-            if (string.Equals(newRoot, _projectRoot, StringComparison.OrdinalIgnoreCase))
+            var newScanRoots = (scanRoots is { Count: > 0 } ? scanRoots : [newRoot])
+                .Select(Path.GetFullPath)
+                .Where(Directory.Exists)
+                .DefaultIfEmpty(newRoot)
+                .ToArray();
+
+            if (string.Equals(newRoot, _projectRoot, StringComparison.OrdinalIgnoreCase)
+                && newScanRoots.SequenceEqual(_scanRoots, StringComparer.OrdinalIgnoreCase))
                 return;
 
             _watcher?.Dispose();
             _watcher = null;
             _projectRoot = newRoot;
+            _scanRoots = newScanRoots;
             TryStartWatcher();
             _dirty = true;
         }
@@ -110,7 +127,7 @@ public sealed class PlcProjectIndex : IDisposable
             var fresh = new ConcurrentDictionary<string, PlcObjectSummary>(StringComparer.OrdinalIgnoreCase);
             foreach (var kind in Enum.GetValues<PlcObjectKind>())
             {
-                foreach (var path in Directory.EnumerateFiles(_projectRoot, $"*{kind.FileExtension()}", SearchOption.AllDirectories))
+                foreach (var path in _scanRoots.SelectMany(root => Directory.EnumerateFiles(root, $"*{kind.FileExtension()}", SearchOption.AllDirectories)))
                 {
                     if (TryIndex(path, kind, out var summary))
                         fresh[summary.RelativePath] = summary;

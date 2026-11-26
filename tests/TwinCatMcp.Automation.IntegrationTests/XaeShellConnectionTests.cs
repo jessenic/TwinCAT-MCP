@@ -32,8 +32,8 @@ public sealed class XaeShellConnectionTests
         var dte = new FakeDte(@"C:\Projects\Existing.sln");
         var info = Info(bitness, 123, dte.Solution.FullName);
         await using var session = CreateSession(dispatcher, () => [new(info, dte)]);
-        string? indexedDirectory = null;
-        session.ProjectOpened += directory => indexedDirectory = directory;
+        string? openedSolution = null;
+        session.ProjectOpened += solution => openedSolution = solution;
 
         var listed = await session.ListXaeShellInstancesAsync(default);
         Assert.Equal(info, Assert.Single(listed));
@@ -43,7 +43,7 @@ public sealed class XaeShellConnectionTests
         Assert.True(attached.Connected);
         Assert.False(attached.OwnsInstance);
         Assert.Equal(info, attached.Instance);
-        Assert.Equal(@"C:\Projects", indexedDirectory);
+        Assert.Equal(@"C:\Projects\Existing.sln", openedSolution);
         Assert.True(session.IsProjectOpen);
         Assert.Equal(dte.Solution.FullName, (await session.GetProjectStatusAsync(default)).Path);
         // Idempotent open must not call Solution.Open on the interactive project.
@@ -98,7 +98,7 @@ public sealed class XaeShellConnectionTests
             var connection = await session.GetXaeShellConnectionAsync(default);
             Assert.Equal(dte.Solution.FullName, connection.SolutionPath);
             Assert.Equal(dte.Solution.FullName, connection.Instance!.SolutionPath);
-            Assert.Equal(@"C:\Other", Assert.Single(roots));
+            Assert.Equal(@"C:\Other\Opened.sln", Assert.Single(roots));
             Assert.True((await session.GetProjectStatusAsync(default)).Open);
             dte.Solution.FullName = "";
             Assert.False((await session.GetProjectStatusAsync(default)).Open);

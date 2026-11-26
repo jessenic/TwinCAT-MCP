@@ -11,11 +11,24 @@ public class LegacyXaeCompatibilityTests
     [InlineData(606, 0, "Struct")]
     [InlineData(609, 0, "Method")]
     [InlineData(613, 0, "PropertyGet")]
-    [InlineData(657, 0, "LibraryReference")]
+    [InlineData(656, 0, "LibraryReference")]
+    [InlineData(657, 0, "PlaceholderReference")]
+    [InlineData(651, 0, "ExternalType")]
     [InlineData(601, 0, "Folder")]
     [InlineData(5, 9099, "Other(9099)")]
     public void PlcKindsUseItemTypeWithoutBreakingIoSubtypes(int type, int subtype, string kind)
         => Assert.Equal(kind, XaeShellSession.DescribeTreeItemKind(type, subtype));
+
+    [Theory]
+    [InlineData("<NWL><XmlArchive><Data/></XmlArchive></NWL>", "FBD/LD (NWL)")]
+    [InlineData("\r\n  <SFC><XmlArchive/></SFC>", "SFC")]
+    [InlineData("<CFC/>", "CFC")]
+    [InlineData("nOut := nIn + 1;", null)]
+    [InlineData("// a < b comparison\r\nIF a < b THEN x := 1; END_IF", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void GraphicalImplementationsAreRecognisedByTheirXmlRoot(string? text, string? expected)
+        => Assert.Equal(expected, XaeShellSession.GraphicalLanguage(text));
 
     [Fact]
     public void BuildSelectionMatchesConfigurationAndPlatformInsteadOfFirstName()

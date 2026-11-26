@@ -46,6 +46,27 @@ their tree paths in `Children`. Write member code with `write_plc_object_declara
 The arguments TwinCAT expects for each kind were checked against TwinCAT 3.1.4026 in both
 the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
 
+### Graphical languages
+
+POUs written in FBD/LD (stored as `NWL`), SFC or CFC can be read but not rewritten.
+`read_plc_object_code` returns their body as TwinCAT's XML with `ImplementationLanguage`
+set (`FBD/LD (NWL)`, `SFC`, ...; `ST` for text), and `read_pou_source` reports the
+language from the file. Writing an implementation over a graphical body is refused by both
+the XAE and file-based tools, because ST text would replace the whole diagram; their
+declarations can still be written.
+
+### Mixed solutions and source scope
+
+Solutions may hold non-PLC projects (TwinCAT OPC UA Server, HMI, Measurement, TwinSAFE);
+project listing skips anything it can't read instead of failing. When a solution is opened
+or attached, the file-based source tools index only the folders of the PLC projects the
+solution references (`.sln` → `.tsproj` → `PrjFilePath` in its `.xti`), not every `.TcPOU`
+under the repository, so copies of other PLCs in the same repository no longer make names
+ambiguous.
+
+Tool errors now carry their cause (for example `Invalid argument: ...` or the COM error),
+not just "An error occurred invoking".
+
 ## Results, dry runs and persistence
 
 Every mutation is audited with its operation and target. New mutations return:

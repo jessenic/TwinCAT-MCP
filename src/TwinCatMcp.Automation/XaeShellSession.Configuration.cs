@@ -49,13 +49,8 @@ public sealed partial class XaeShellSession
         {
             if (_dte is null || _openProjectPath is null) throw new InvalidOperationException("Open or attach to a solution first.");
             var result = new List<TwinCatProjectInfo>();
-            dynamic projects = _dte.Solution.Projects;
-            for (var index = 1; index <= (int)projects.Count; index++)
+            foreach (var (name, path, _) in EnumerateTwinCatProjects((object)_dte))
             {
-                dynamic project = projects.Item(index);
-                string path = project.FullName;
-                if (!path.EndsWith(".tsproj", StringComparison.OrdinalIgnoreCase)) continue;
-                string name = project.Name;
                 result.Add(new(name, path, _selectedTwinCatProject is null ? result.Count == 0 :
                     string.Equals(name, _selectedTwinCatProject, StringComparison.OrdinalIgnoreCase)));
             }
@@ -65,15 +60,12 @@ public sealed partial class XaeShellSession
     public Task<TwinCatProjectInfo> SelectTwinCatProjectAsync(string name, CancellationToken ct) => ConfigurationAsync(() =>
     {
         if (_dte is null) throw new InvalidOperationException("Open or attach to a solution first.");
-        dynamic projects = _dte.Solution.Projects;
-        for (var index = 1; index <= (int)projects.Count; index++)
+        foreach (var (projectName, path, _) in EnumerateTwinCatProjects((object)_dte))
         {
-            dynamic project = projects.Item(index);
-            string path = project.FullName;
-            if (path.EndsWith(".tsproj", StringComparison.OrdinalIgnoreCase) && string.Equals((string)project.Name, name, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(projectName, name, StringComparison.OrdinalIgnoreCase))
             {
                 ReleaseComObject(ref _sysManager);
-                _selectedTwinCatProject = (string)project.Name;
+                _selectedTwinCatProject = projectName;
                 return new TwinCatProjectInfo(_selectedTwinCatProject, path, true);
             }
         }
@@ -93,7 +85,7 @@ public sealed partial class XaeShellSession
         RetryIfComBusy(() => dte.Solution.Create(directory, Path.GetFileNameWithoutExtension(fullPath)));
         RetryIfComBusy(() => dte.Solution.SaveAs(fullPath));
         _openProjectPath = fullPath;
-        ProjectOpened?.Invoke(directory);
+        ProjectOpened?.Invoke(fullPath);
         return new ProjectInfo(true, fullPath, fullPath);
     }, ct);
 
@@ -236,11 +228,10 @@ public sealed partial class XaeShellSession
         var projectName = _selectedTwinCatProject;
         if (projectName is null)
         {
-            dynamic projects = _dte.Solution.Projects;
-            for (var i = 1; i <= (int)projects.Count; i++)
+            foreach (var project in EnumerateTwinCatProjects((object)_dte))
             {
-                dynamic project = projects.Item(i);
-                if (((string)project.FullName).EndsWith(".tsproj", StringComparison.OrdinalIgnoreCase)) { projectName = (string)project.Name; break; }
+                projectName = project.Name;
+                break;
             }
         }
         if (projectName is null) throw new InvalidOperationException("No TwinCAT project is available.");

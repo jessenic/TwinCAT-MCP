@@ -71,8 +71,21 @@ public sealed class TcPlcObjectDocument
     /// <summary>The implementation (body) text — present for POUs, absent for GVLs/DUTs which have no executable body.</summary>
     public string? GetImplementationText() => FindImplementationCData()?.Value;
 
-    /// <summary>The implementation language element name (e.g. "ST"), or null if this object has no implementation.</summary>
-    public string? GetImplementationLanguage() => FindImplementationCData()?.Parent?.Name.LocalName;
+    /// <summary>
+    /// The implementation language element name: "ST" for text, or a graphical one ("NWL" for FBD/LD networks,
+    /// "SFC", "CFC", ...), whose body is XML rather than text. Null if this object has no implementation.
+    /// </summary>
+    public string? GetImplementationLanguage() => _objectElement.Element("Implementation")?.Elements().FirstOrDefault()?.Name.LocalName;
+
+    /// <summary>Readable name of an implementation language element (NWL is TwinCAT's FBD/LD network format).</summary>
+    public static string DescribeLanguage(string language) => language.ToUpperInvariant() switch
+    {
+        "NWL" => "FBD/LD (network language, NWL)",
+        "SFC" => "SFC",
+        "CFC" => "CFC",
+        "UML" or "UMLSC" => "UML statechart",
+        _ => language,
+    };
 
     /// <summary>
     /// Replaces the declaration text in place by mutating the existing &lt;![CDATA[...]]&gt; node's
@@ -89,6 +102,10 @@ public sealed class TcPlcObjectDocument
     /// <summary>Same contract as <see cref="SetDeclarationText"/>, for the &lt;Implementation&gt;&lt;ST&gt;...&lt;/ST&gt;&lt;/Implementation&gt; body.</summary>
     public void SetImplementationText(string text)
     {
+        if (GetImplementationLanguage() is { } language && !language.Equals("ST", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"'{FilePath}': <{Kind.RootElementName()} Name=\"{Name}\"> is implemented in {DescribeLanguage(language)}, " +
+                "a graphical language stored as XML. Only Structured Text bodies can be edited; the declaration can still be written.");
+
         var cdata = FindImplementationCData()
             ?? throw new InvalidDataException($"'{FilePath}': <{Kind.RootElementName()} Name=\"{Name}\"> has no editable <Implementation> body (GVLs/DUTs have none)");
         cdata.Value = text;
