@@ -240,7 +240,8 @@ public static class PlcObjectKinds
         622 => "ProgramReference",
         Alias => "Alias",
         624 => "ExternalDataTypes",
-        625 => "TmcDescription",
+        625 => "GlobalTextList",
+        628 => "ImagePool",
         ParameterList => "ParameterList",
         631 => "UmlClassDiagram",
         // Seen in a 4024 project's tree (not in Beckhoff's CreateChild table): read-only infrastructure nodes.

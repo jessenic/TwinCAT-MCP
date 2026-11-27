@@ -15,6 +15,9 @@ public class LegacyXaeCompatibilityTests
     [InlineData(657, 0, "PlaceholderReference")]
     [InlineData(651, 0, "ExternalType")]
     [InlineData(601, 0, "Folder")]
+    [InlineData(619, 0, "Visualization")]
+    [InlineData(625, 0, "GlobalTextList")]
+    [InlineData(628, 0, "ImagePool")]
     [InlineData(5, 9099, "Other(9099)")]
     public void PlcKindsUseItemTypeWithoutBreakingIoSubtypes(int type, int subtype, string kind)
         => Assert.Equal(kind, XaeShellSession.DescribeTreeItemKind(type, subtype));

@@ -19,6 +19,7 @@ TcAutomation is not added as a dependency or vendored into this repository.
 | Real-time tasks and CPU settings | `create_realtime_task`, `add_task_image_variable`, `get_xae_task_settings`, `configure_xae_task`, `configure_xae_realtime_cores` |
 | PLC projects and libraries | `add_plc_project`, `add_plc_library`, `add_plc_placeholder`, `remove_plc_reference`, `set_plc_library_parameter` |
 | PLC sources and tasks | `import_plc_source_files`, `add_plc_task`, `check_plc_objects`, `set_plc_boot_project` |
+| Visualizations | `list_visualizations`, `read_visualization`, `set_visualization_properties` |
 
 The existing source editing, PLC object CRUD/PLCopen import/export, build/clean,
 save, configuration activation and restart tools remain available.
@@ -66,6 +67,33 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
 
 The view was checked against about 400 real FBD, LD and CFC bodies from project
 repositories without a failure; it is for reading only, the XML stays authoritative.
+
+### Visualizations
+
+XAE's automation interface exposes no visualization content, so these tools work on the
+`.TcVIS` file:
+
+- **List and read**: `list_visualizations` lists the visualizations of the solution's PLC
+  projects. `read_visualization` lists each element with its type, text, position and PLC
+  variables; with `element` it lists all of that element's properties.
+- **Property names**: a property is stored by Id, the CRC-32 of the element's member path
+  (`m_StaticPosition.iX`). About 120 paths from TwinCAT's element descriptions are
+  recognised, with aliases for the common ones (`Text`, `Tooltip`, `X`, `Y`, `Width`,
+  `Height`, `Variable`, `Image`, `ShowFrame`, `FillColor`, ...). Others are shown and edited
+  by Id (`#2477733581`).
+- **Edit**: `set_visualization_properties` takes a batch of `{element, property, value}`.
+  Values keep their kind: text is written without quotes, numbers are checked against their
+  type, booleans take `true`/`false`. Style colors (lists) and adding or removing elements
+  are not supported. Run it with `dryRun=true` first to see the before and after values.
+- **With XAE attached**: the tool saves all documents, edits a staged copy, deletes the
+  visualization from the tree and imports the copy into the same folder, then saves again
+  and checks the values on disk. The GUID and project registration stay the same. If the
+  import fails, the original file is imported back.
+- **Without XAE**: the file is edited directly. Close the visualization in any IDE first.
+
+An unchanged file is written back byte-for-byte, and an edit changes only the edited
+values. This was checked on 60 project visualizations, and end to end on a copy of a
+project in XAE 4026.
 
 ### Mixed solutions and source scope
 

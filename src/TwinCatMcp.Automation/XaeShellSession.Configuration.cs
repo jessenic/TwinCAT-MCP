@@ -293,6 +293,12 @@ public sealed partial class XaeShellSession
             return library;
         }), ct);
 
+    /// <summary>
+    /// TwinCAT PLC object files (root element TcPlcObject) that CreateChild(58) imports: POUs, GVLs, DUTs and
+    /// interfaces, plus visualization objects (visualizations, visualization manager, image pools, text lists).
+    /// </summary>
+    internal static readonly string[] NativeImportExtensions = [".TcPOU", ".TcGVL", ".TcDUT", ".TcIO", ".TcVIS", ".TcVMO", ".TcIPO", ".TcGTLO", ".TcTLO"];
+
     public Task<string[]> ImportPlcFilesAsync(string parentPath, string[] paths, CancellationToken ct) => ConfigurationAsync(() =>
     {
         if (paths.Length == 0) throw new ArgumentException("Specify at least one PLC source file.");
@@ -300,8 +306,8 @@ public sealed partial class XaeShellSession
         foreach (var path in fullPaths)
         {
             if (!File.Exists(path)) throw new FileNotFoundException("PLC source file not found.", path);
-            if (!new[] { ".TcPOU", ".TcGVL", ".TcDUT" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
-                throw new ArgumentException("Import supports .TcPOU, .TcGVL and .TcDUT files.");
+            if (!NativeImportExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+                throw new ArgumentException($"Import supports TwinCAT PLC object files: {string.Join(", ", NativeImportExtensions)}.");
             ConfigurationXml.Parse(File.ReadAllText(path), "TcPlcObject");
         }
         WithItem(parentPath, parent =>

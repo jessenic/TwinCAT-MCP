@@ -449,7 +449,9 @@ public sealed partial class XaeShellSession : IAsyncDisposable
 
                 if (declaration is null && implementation is null)
                     return new PlcObjectCodeResult(Succeeded: false, treePath, kind, Declaration: null, Implementation: null,
-                        Error: kind is "ExternalType" or "ExternalTypes" or "LibraryReference" or "PlaceholderReference" or "LibraryManager" or "TmcFile" or "PlcTask" or "TaskProgramCall"
+                        Error: kind is "Visualization"
+                            ? $"'{treePath}' is a visualization; read and edit it with read_visualization and set_visualization_properties."
+                            : kind is "ExternalType" or "ExternalTypes" or "LibraryReference" or "PlaceholderReference" or "LibraryManager" or "TmcFile" or "PlcTask" or "TaskProgramCall" or "VisualizationManager" or "GlobalTextList" or "ImagePool"
                             ? $"'{treePath}' is a {kind} item, which has no source code."
                             : MissingPlcAspect(treePath, "declaration/implementation"));
 
