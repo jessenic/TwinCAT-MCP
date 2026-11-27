@@ -109,29 +109,33 @@ public static class SourceTools
     }
 
     [McpServerTool, Description("Replaces the declaration block (the VAR.../END_VAR or TYPE.../END_TYPE text) of a PLC object by editing its file on disk. " +
-        "WARNING: do NOT use this while the project is open in an XAE Shell session (OpenXaeProject) — the IDE caches documents in memory, so disk edits are " +
-        "invisible to it and will be overwritten on its next save; use WritePlcObjectDeclaration instead there. This file-based tool is for headless use (no IDE running). " +
+        "While a project is open in XAE prefer write_plc_object_declaration; if this tool is used then, the file's editor tab is closed first (unsaved edits saved) " +
+        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). " +
         "Gated by the safety policy — pass dryRun=true to preview the change without writing it.")]
-    public static string WritePouDeclaration(
+    public static Task<string> WritePouDeclaration(
         PlcProjectIndex index,
         SafetyGate safety,
+        IOpenDocumentCloser openDocuments,
         [Description("The object's name or GUID.")] string nameOrGuid,
         [Description("The complete new declaration text to write, replacing the existing block verbatim.")] string newDeclarationText,
         [Description("Disambiguation hint: Pou, Gvl, or Dut.")] string? kind = null,
-        [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false)
-        => ApplyEdit(index, safety, nameOrGuid, ParseKind(kind), DeclarationEditor.Region.Declaration, newDeclarationText, dryRun);
+        [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => ApplyEdit(index, safety, openDocuments, nameOrGuid, ParseKind(kind), DeclarationEditor.Region.Declaration, newDeclarationText, dryRun, cancellationToken);
 
     [McpServerTool, Description("Replaces the implementation body (the executable ST code) of a POU by editing its file on disk. GVLs and DUTs have no implementation and will be rejected. " +
-        "WARNING: do NOT use this while the project is open in an XAE Shell session (OpenXaeProject) — the IDE caches documents in memory, so disk edits are " +
-        "invisible to it and will be overwritten on its next save; use WritePlcObjectImplementation instead there. This file-based tool is for headless use (no IDE running). " +
+        "While a project is open in XAE prefer write_plc_object_implementation; if this tool is used then, the file's editor tab is closed first (unsaved edits saved) " +
+        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). " +
         "Gated by the safety policy — pass dryRun=true to preview the change without writing it.")]
-    public static string WritePouImplementation(
+    public static Task<string> WritePouImplementation(
         PlcProjectIndex index,
         SafetyGate safety,
+        IOpenDocumentCloser openDocuments,
         [Description("The POU's name or GUID.")] string nameOrGuid,
         [Description("The complete new implementation source text to write, replacing the existing body verbatim.")] string newImplementationText,
-        [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false)
-        => ApplyEdit(index, safety, nameOrGuid, PlcObjectKind.Pou, DeclarationEditor.Region.Implementation, newImplementationText, dryRun);
+        [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => ApplyEdit(index, safety, openDocuments, nameOrGuid, PlcObjectKind.Pou, DeclarationEditor.Region.Implementation, newImplementationText, dryRun, cancellationToken);
 
     [McpServerTool, Description("Returns the project's POU/GVL/DUT objects grouped by folder, mirroring the on-disk layout of the PLC project tree. " +
         "While an XAE session is open, prefer GetProjectTree — it reflects the IDE's live tree, including unsaved structural changes.")]
@@ -152,14 +156,16 @@ public static class SourceTools
         return Serialize(tree);
     }
 
-    private static string ApplyEdit(
+    private static async Task<string> ApplyEdit(
         PlcProjectIndex index,
         SafetyGate safety,
+        IOpenDocumentCloser openDocuments,
         string nameOrGuid,
         PlcObjectKind? kindHint,
         DeclarationEditor.Region region,
         string newText,
-        bool dryRun)
+        bool dryRun,
+        CancellationToken cancellationToken)
     {
         var summary = ResolveSingle(index, nameOrGuid, kindHint);
         var decision = safety.CheckSourceEdit(summary.RelativePath);
@@ -171,6 +177,9 @@ public static class SourceTools
         }
 
         var path = index.ResolvePath(summary);
+        // Close the file's XAE tab first (saving its edits), so the IDE reloads the file instead of keeping the
+        // old text; then read the file, which now includes those edits.
+        var closed = dryRun ? null : await openDocuments.CloseIfOpenAsync(path, cancellationToken);
         var doc = TcPlcObjectDocument.Load(path);
 
         var result = DeclarationEditor.Plan(doc, region, newText, dryRun, apply: d =>
@@ -183,7 +192,7 @@ public static class SourceTools
         if (result.Applied)
             index.Invalidate();
 
-        return Serialize(result with { Warnings = [.. result.Warnings, decision.Reason] });
+        return Serialize(result with { Warnings = [.. result.Warnings, decision.Reason, .. closed is null ? Array.Empty<string>() : [closed]] });
     }
 
     private static void CollectHits(List<SearchHit> hits, PlcObjectSummary summary, string region, string text, Func<string, bool> matcher, int maxResults)

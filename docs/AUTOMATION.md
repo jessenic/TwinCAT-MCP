@@ -19,7 +19,7 @@ TcAutomation is not added as a dependency or vendored into this repository.
 | Real-time tasks and CPU settings | `create_realtime_task`, `add_task_image_variable`, `get_xae_task_settings`, `configure_xae_task`, `configure_xae_realtime_cores` |
 | PLC projects and libraries | `add_plc_project`, `add_plc_library`, `add_plc_placeholder`, `remove_plc_reference`, `set_plc_library_parameter` |
 | PLC sources and tasks | `import_plc_source_files`, `add_plc_task`, `check_plc_objects`, `set_plc_boot_project` |
-| Visualizations | `list_visualizations`, `read_visualization`, `set_visualization_properties` |
+| Visualizations | `list_visualizations`, `read_visualization`, `render_visualization`, `set_visualization_properties` |
 
 The existing source editing, PLC object CRUD/PLCopen import/export, build/clean,
 save, configuration activation and restart tools remain available.
@@ -94,6 +94,33 @@ XAE's automation interface exposes no visualization content, so these tools work
 An unchanged file is written back byte-for-byte, and an edit changes only the edited
 values. This was checked on 60 project visualizations, and end to end on a copy of a
 project in XAE 4026.
+
+**Render for layout checks.** XAE has no API to render or screenshot a visualization, so
+`render_visualization` draws it from the file. It returns the image to the agent, with each
+element outlined and numbered. The numbers match `Items` (identifier, type, bounds, text).
+`Issues` lists texts that don't fit their element and elements that reach outside the
+display. The PNG, the annotated PNG and a layout JSON stay in `outputDirectory`.
+
+- The display size comes from the visualization manager (the first client with a
+  specified size). Group children are placed relative to their group.
+- Fonts come from the element's font description or style font: size in pixels, and a
+  style color such as White. Images are resolved through the project's image pools.
+- Text fields show their format (`%d mm`) as the editor does; `sampleValues=true` shows
+  sample numbers instead.
+- Variables have no values, and lamps are drawn off. Frames and rare element types are
+  hatched placeholders. Styles are approximate, since the purpose is checking the layout.
+
+Checked against XAE editor screenshots of two pages and rendered without error for all
+185 visualizations in the project repositories (about 70 ms each).
+
+### Disk writes and open editor tabs
+
+XAE offers to reload a file changed on disk only while it is open in a tab, and an open
+tab would write its old text back on the next save. Before `write_pou_declaration`,
+`write_pou_implementation` or a file-mode `set_visualization_properties` writes a file,
+the server closes that file's tab in the attached XAE. A tab with unsaved edits is saved
+first, so the change applies on top of them. The result says when a tab was closed.
+Without an attached XAE nothing happens.
 
 ### Mixed solutions and source scope
 

@@ -138,10 +138,19 @@ public sealed class VisuElement
                 "; others by Id (#n).");
     }
 
+    /// <summary>The property with this Id, or null.</summary>
+    public VisuProperty? Find(uint id) => Properties.FirstOrDefault(p => p.Id == id);
+
+    /// <summary>The property with this member path, or null.</summary>
+    public VisuProperty? FindPath(string path) => Find(VisuPropertyNames.IdOf(path));
+
     private string? Raw(string name) => _node.Elements("v").FirstOrDefault(v => (string?)v.Attribute("n") == name)?.Value;
 
     private string? Text(string name) => Raw(name) is { } raw ? VisuProperty.Unquote(raw) : null;
 }
+
+/// <summary>An element's font: size in pixels, style as System.Drawing flags (1 bold, 2 italic, 4 underline, 8 strikeout).</summary>
+public sealed record VisuFont(string Name, float Size, int Style, uint? Argb, string? StyleColor);
 
 public sealed class VisuProperty
 {
@@ -177,8 +186,51 @@ public sealed class VisuProperty
         { Name.LocalName: "v" } v => Display(v),
         { Name.LocalName: "l" } l when ((string?)l.Attribute("cet"))?.Contains("Color", StringComparison.Ordinal) == true
             => string.Join(", ", l.Elements("o").Select(c => ColorText(c))),
+        { Name.LocalName: "o" } o when ((string?)o.Attribute("t"))?.Contains("Color", StringComparison.Ordinal) == true => ColorText(o),
         var other => $"({(string?)other.Attribute("t") ?? other.Name.LocalName})",
     };
+
+    /// <summary>The element's font when this property is its font description (name, pixel size, style, color).</summary>
+    public VisuFont? Font
+    {
+        get
+        {
+            // FontDescription (a font set on the element) and NamedStyleFont (a style font) share their layout.
+            if (_value is not { Name.LocalName: "l" } l || (string?)l.Attribute("cet") is not ("FontDescription" or "NamedStyleFont") || l.Element("o") is not { } o)
+                return null;
+            string? V(XElement e, string n) => e.Elements("v").FirstOrDefault(v => (string?)v.Attribute("n") == n)?.Value;
+            var size = double.TryParse(V(o, "DoubleFontSize"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0 ? d
+                : double.TryParse(V(o, "FontSize"), NumberStyles.Float, CultureInfo.InvariantCulture, out var s) ? s : 12;
+            var named = o.Elements("o").FirstOrDefault(e => (string?)e.Attribute("n") == "NamedColor");
+            // A style color, when set, wins over the explicit color (labels on dark backgrounds use "White").
+            var color = (named is null ? null : V(named, "Color")) ?? V(o, "ExplicitColor");
+            return new VisuFont(
+                Unquote(V(o, "FontName") ?? "\"Arial\""),
+                (float)size,
+                int.TryParse(V(o, "FontStyle"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var style) ? style : 0,
+                long.TryParse(color, NumberStyles.Integer, CultureInfo.InvariantCulture, out var argb) ? (uint)argb : null,
+                named is null ? null : Unquote(V(named, "CanonicalName") ?? ""));
+        }
+    }
+
+    /// <summary>The raw scalar value: text unquoted, numbers without suffix; null for lists and objects.</summary>
+    internal string? Scalar => _value is { Name.LocalName: "v" } v ? Display(v) : null;
+
+    /// <summary>The color as ARGB: a plain DWORD value, a style color object, or the first color of a style color list.</summary>
+    public uint? Argb
+    {
+        get
+        {
+            var color = _value switch
+            {
+                { Name.LocalName: "v" } v => v.Value.TrimEnd('U', 'L'),
+                { Name.LocalName: "o" } o => o.Elements("v").FirstOrDefault(e => (string?)e.Attribute("n") == "Color")?.Value,
+                { Name.LocalName: "l" } l => l.Elements("o").FirstOrDefault()?.Elements("v").FirstOrDefault(e => (string?)e.Attribute("n") == "Color")?.Value,
+                _ => null,
+            };
+            return long.TryParse(color, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? (uint)n : null;
+        }
+    }
 
     /// <summary>True when the value looks like a PLC variable or expression (dotted path, operators), not plain text.</summary>
     public bool LooksLikeVariable

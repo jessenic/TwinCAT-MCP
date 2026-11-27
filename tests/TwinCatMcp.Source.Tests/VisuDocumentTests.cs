@@ -13,15 +13,15 @@ public sealed class VisuDocumentTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    private static string Id(string path) => VisuPropertyNames.IdOf(path) + "L";
+    internal static string Id(string path) => VisuPropertyNames.IdOf(path) + "L";
 
-    private static string Member(string id, string value) =>
+    internal static string Member(string id, string value) =>
         "                    <o>\r\n" +
         $"                      <v n=\"Id\">{id}</v>\r\n" +
         $"                      {value}\r\n" +
         "                    </o>\r\n";
 
-    private static string Element(string identifier, string type, int elementId, string members, string children = "") =>
+    internal static string Element(string identifier, string type, int elementId, string members, string children = "") =>
         "              <o>\r\n" +
         "                <a n=\"ConfiguredComplexInputs\" et=\"ComplexInput\" />\r\n" +
         (children.Length == 0

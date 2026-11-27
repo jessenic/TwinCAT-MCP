@@ -21,7 +21,7 @@ namespace TwinCatMcp.Automation;
 /// Hard Windows-only requirement: <see cref="EnsureSupportedPlatform"/> fails fast with a clear message
 /// everywhere else, so the rest of the server (Source/Runtime tools, which are portable) keeps working.
 /// </summary>
-public sealed partial class XaeShellSession : IAsyncDisposable
+public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Source.IOpenDocumentCloser
 {
     private readonly StaThreadDispatcher _dispatcher;
     private readonly AutomationOptions _options;
@@ -205,6 +205,39 @@ public sealed partial class XaeShellSession : IAsyncDisposable
             Path: _openProjectPath,
             FullName: _dte is { } dte && _openProjectPath is not null ? TryGetString(() => (string)dte.Solution.FullName) : null);
         });
+
+    /// <summary>
+    /// Closes the editor tab of a file about to be written on disk (see <see cref="TwinCatMcp.Source.IOpenDocumentCloser"/>).
+    /// Never starts or attaches an IDE: without one there is nothing to close.
+    /// </summary>
+    public Task<string?> CloseIfOpenAsync(string path, CancellationToken ct)
+    {
+        if (_dte is null || !OperatingSystem.IsWindows())
+            return Task.FromResult<string?>(null);
+        return RunAsync<string?>(() =>
+        {
+            if (_dte is not { } dte)
+                return null;
+            var full = Path.GetFullPath(path);
+            var documents = RetryIfComBusy(() => dte.Documents);
+            var count = (int)RetryIfComBusy(() => (int)documents.Count);
+            for (var i = count; i >= 1; i--)
+            {
+                var index = i;
+                var document = RetryIfComBusy(() => documents.Item(index));
+                var name = TryGetString(() => (string)document.FullName);
+                if (string.IsNullOrEmpty(name) || !string.Equals(Path.GetFullPath(name), full, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var saved = RetryIfComBusy(() => (bool)document.Saved);
+                // vsSaveChanges: 1 = Yes, 2 = No. Unsaved edits are saved so the tool's change applies on top of them.
+                RetryIfComBusy(() => { document.Close(saved ? 2 : 1); });
+                return saved
+                    ? $"Closed '{Path.GetFileName(full)}' in XAE before writing it."
+                    : $"Saved and closed '{Path.GetFileName(full)}' in XAE before writing it (its unsaved edits are kept).";
+            }
+            return null;
+        });
+    }
 
     public Task<AutomationOperationResult> SaveAllAsync(string safetyReason, CancellationToken ct) =>
         RunAsync(() =>

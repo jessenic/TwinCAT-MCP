@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using TwinCatMcp.Safety;
 using TwinCatMcp.Source;
@@ -75,6 +76,49 @@ public static class VisuTools
         }, Json);
     }
 
+    [McpServerTool(Name = "render_visualization"), Description(
+        "Draws a visualization to PNG for checking its layout, and returns the image. With annotated=true (default) every element is " +
+        "outlined and numbered; the numbers match 'Items'. Elements whose text doesn't fit or that reach outside the display are outlined " +
+        "in red and listed in 'Issues'. A static preview from the file on disk, not the runtime: variables have no values, text fields " +
+        "show their format ('%d mm') unless sampleValues=true, frames and some complex elements are hatched placeholders, and styles " +
+        "are approximate. Save the project first to include unsaved editor changes. The PNGs and a layout JSON are kept in outputDirectory.")]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public static CallToolResult RenderVisualization(PlcProjectIndex index,
+        [Description("Visualization name or project-relative path.")] string visualization,
+        [Description("Return the numbered layout image (true) or the plain image (false).")] bool annotated = true,
+        [Description("Image scale, 0.25 to 4.")] double scale = 1,
+        [Description("Show sample numbers in text fields instead of their format, to judge how wide runtime values are.")] bool sampleValues = false,
+        [Description("Folder for the PNGs and layout JSON; a new temporary folder when omitted.")] string? outputDirectory = null)
+    {
+        var path = Resolve(index, visualization);
+        var doc = VisuDocument.Load(path);
+        var output = outputDirectory ?? Path.Combine(Path.GetTempPath(), "TwinCatMcp", "visu-render",
+            $"{doc.Name}-{DateTime.Now:yyyyMMdd-HHmmss}");
+        var result = VisuRenderer.Render(doc, VisuProject.For(path), new VisuRenderOptions(output, scale, SampleValues: sampleValues));
+
+        var summary = new
+        {
+            result.Visualization,
+            RelativePath = Relative(index, path),
+            Size = $"{result.Width}x{result.Height}",
+            result.Image,
+            result.AnnotatedImage,
+            result.Report,
+            Issues = result.Items.Where(i => i.TextOverflow || i.OutsideCanvas)
+                .Select(i => new { i.Id, i.Identifier, Problem = i.TextOverflow ? "text does not fit" : "outside the display", i.Text }),
+            Items = result.Items.Select(i => $"{i.Id} {i.Identifier} {i.Type.Replace("VisuFb", "", StringComparison.OrdinalIgnoreCase)} {string.Join(",", i.Bounds)}{(i.Text is null ? "" : " \"" + i.Text + "\"")}"),
+            result.Warnings,
+        };
+        return new CallToolResult
+        {
+            Content =
+            [
+                new TextContentBlock { Text = JsonSerializer.Serialize(summary, Json) },
+                ImageContentBlock.FromBytes(File.ReadAllBytes(annotated ? result.AnnotatedImage : result.Image), "image/png"),
+            ],
+        };
+    }
+
     [McpServerTool(Name = "set_visualization_properties"), Description(
         "Sets scalar properties of visualization elements (texts, tooltips, positions and sizes, variables, flags, numbers) in one batch. " +
         "Values keep their type: text is written as given (no quotes), numbers are checked against the property's type. Colors from styles, " +
@@ -113,6 +157,8 @@ public static class VisuTools
         {
             if (status.Open)
                 warnings.Add($"'{relative}' is not part of the PLC projects open in XAE; the file was edited directly.");
+            if (await session.CloseIfOpenAsync(path, cancellationToken) is { } closed)
+                warnings.Add(closed);
             var doc = VisuDocument.Load(path);
             Apply(doc, changes);
             doc.Save(path);

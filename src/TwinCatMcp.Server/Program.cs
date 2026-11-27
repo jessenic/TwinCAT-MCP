@@ -41,6 +41,8 @@ builder.Services.AddSingleton<EtherCatDiagnostics>();
 // --- Scope 3: XAE Shell automation (COM, Windows-only — see XaeShellSession for the platform guard) ---
 builder.Services.AddSingleton<StaThreadDispatcher>();
 builder.Services.AddSingleton<XaeShellSession>();
+// File-writing tools close the file's XAE tab first (the IDE only offers to reload files open in a tab).
+builder.Services.AddSingleton<IOpenDocumentCloser>(sp => sp.GetRequiredService<XaeShellSession>());
 
 // --- Beckhoff Infosys documentation lookup (HTTP only, no TwinCAT dependency) ---
 builder.Services.AddSingleton<TwinCatMcp.Docs.IInfosysFetcher, TwinCatMcp.Docs.HttpInfosysFetcher>();
