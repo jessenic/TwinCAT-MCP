@@ -1,0 +1,4 @@
+    <Folder Include="Machines\" />
+    <Content Include="Machines\Pumps.content">
+      <SubType>Content</SubType>
+    </Content>

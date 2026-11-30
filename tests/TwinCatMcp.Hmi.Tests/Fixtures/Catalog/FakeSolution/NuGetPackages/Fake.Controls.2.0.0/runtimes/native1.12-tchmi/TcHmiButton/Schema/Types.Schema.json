@@ -1,0 +1,10 @@
+{
+    "definitions": {
+        "ButtonMode": { "title": "ButtonMode", "type": "string", "enum": ["Push", "Toggle"] },
+        "TcHmi.Controls.Beckhoff.TcHmiButton": { "type": "object", "frameworkInstanceOf": "TcHmi.Controls.System.TcHmiControl", "frameworkControlType": "TcHmiButton", "frameworkControlNamespace": "TcHmi.Controls.Beckhoff" },
+        "TcHmi.Controls.Beckhoff.TcHmiButton.StateSymbol": {
+            "title": "StateSymbol",
+            "allOf": [ { "$ref": "tchmi:framework#/definitions/Symbol" }, { "frameworkSymbolSubType": { "$ref": "tchmi:general#/definitions/Boolean" } } ]
+        }
+    }
+}

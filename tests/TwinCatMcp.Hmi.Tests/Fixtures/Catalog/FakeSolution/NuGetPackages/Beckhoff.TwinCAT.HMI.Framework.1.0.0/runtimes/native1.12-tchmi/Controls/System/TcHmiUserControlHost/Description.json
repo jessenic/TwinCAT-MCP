@@ -1,0 +1,13 @@
+{
+    "apiVersion": 1,
+    "name": "TcHmiUserControlHost",
+    "namespace": "TcHmi.Controls.System",
+    "displayName": "User Control Host",
+    "visible": false,
+    "base": "TcHmi.Controls.System.TcHmiControl",
+    "description": "Hosts a user control.",
+    "attributes": [
+        { "name": "data-tchmi-target-user-control", "propertyName": "TargetUserControl", "type": "tchmi:general#/definitions/String", "category": "Common", "requiredOnCompile": true, "readOnly": true, "bindable": false, "heritable": true },
+        { "name": "data-tchmi-current-user-control", "propertyName": "CurrentUserControl", "type": "tchmi:general#/definitions/String", "category": "Common", "readOnly": true, "bindable": true, "heritable": true }
+    ]
+}

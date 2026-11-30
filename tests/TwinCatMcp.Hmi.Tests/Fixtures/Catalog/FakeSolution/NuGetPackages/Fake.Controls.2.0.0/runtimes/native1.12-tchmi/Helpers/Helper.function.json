@@ -1,0 +1,19 @@
+{
+    "$schema": "../../TcHmiFramework/Schema/FunctionDescription.Schema.json",
+    "apiVersion": 1,
+    "version": { "full": "2.0.0.0" },
+    "dependencyFiles": [ { "name": "Helper.js", "type": "EsModule" } ],
+    "function": {
+        "name": "FormatThing",
+        "namespace": "TcHmi.Functions.Fake",
+        "displayName": "FormatThing",
+        "category": "Formatting",
+        "description": "Formats a thing.",
+        "returnValue": { "type": "tchmi:general#/definitions/String" },
+        "arguments": [
+            { "name": "value", "displayName": "Value", "type": "tchmi:general#/definitions/Number", "description": "The value.", "required": true, "bindable": true },
+            { "name": "align", "displayName": "Align", "type": "tchmi:framework#/definitions/HorizontalAlignment", "required": false, "bindable": false, "defaultValue": "Left" },
+            { "name": "rest", "displayName": "Rest", "type": "tchmi:general#/definitions/Any", "required": true, "bindable": true, "restParameter": true }
+        ]
+    }
+}

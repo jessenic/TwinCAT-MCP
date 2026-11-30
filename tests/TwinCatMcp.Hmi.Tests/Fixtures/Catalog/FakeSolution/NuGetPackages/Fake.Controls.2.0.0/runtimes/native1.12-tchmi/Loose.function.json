@@ -1,0 +1,7 @@
+{
+    "name": "LooseOldStyle",
+    "namespace": "TcHmi.Functions.Fake",
+    "category": "Legacy",
+    "returnType": "tchmi:general#/definitions/Boolean",
+    "arguments": [ { "name": "flag", "type": "tchmi:general#/definitions/Boolean", "required": "true" } ]
+}

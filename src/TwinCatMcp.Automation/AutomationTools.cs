@@ -45,14 +45,28 @@ public static class AutomationTools
         => Serialize(await session.GetXaeShellConnectionAsync(cancellationToken));
 
     [McpServerTool, Description("Disconnects XAE automation. An attached IDE and its solution remain open with pending edits intact. " +
-        "An IDE created by this server is quit. Call before switching instances; subsequent open_xae_project can create a new IDE.")]
-    public static async Task<string> DisconnectXaeShell(XaeShellSession session, CancellationToken cancellationToken = default)
-        => Serialize(await session.DisconnectXaeShellAsync(cancellationToken));
+        "An IDE created by this server is quit. Call before switching instances; subsequent open_xae_project can create a new IDE. " +
+        "terminate=true ends an IDE this server launched that stopped responding (e.g. open_xae_project timed out): its process is " +
+        "killed and unsaved changes in it are lost. Never terminates an attached IDE. Audited.")]
+    public static async Task<string> DisconnectXaeShell(XaeShellSession session, SafetyGate safety,
+        [Description("Kill the server-launched XAE process instead of quitting it (only when it is stuck).")] bool terminate = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (!terminate)
+            return Serialize(await session.DisconnectXaeShellAsync(cancellationToken));
+        var decision = safety.CheckAutomationOperation("TerminateXaeShell", "server-launched XAE");
+        if (!decision.IsAllowed)
+            return Serialize(new { Terminated = false, decision.Reason });
+        return Serialize(new { Terminated = true, Detail = await session.TerminateOwnedXaeAsync(cancellationToken), decision.Reason });
+    }
 
     [McpServerTool, Description("Opens a TwinCAT XAE project (.sln or .tsproj) in the XAE Shell, ready for build/automation operations. " +
         "Requires Windows with a local TwinCAT XAE Shell install. " +
         "SLOW OPERATION: the first open cold-launches the XAE Shell, then loads the project — normally ~20–30 s, up to ~60 s on a cold shell. " +
         "This call blocks until the project is fully open; a delay is normal, not a hang. DO NOT RETRY — retries re-enter the same slow path and do not speed things up. " +
+        "If XAE shows a dialog while opening, the call returns its text (answer it in XAE). If the open has not finished after Automation:OpenTimeoutSeconds " +
+        "(default 300 s) the call returns a timeout error while the open keeps running: check get_project_status; if it never finishes, " +
+        "disconnect_xae_shell terminate=true ends an XAE this server launched. " +
         "If the project is already open, this call returns immediately with the current status.")]
     public static async Task<string> OpenXaeProject(
         XaeShellSession session,

@@ -486,3 +486,6 @@ $RECYCLE.BIN/
 twincat-mcp-audit*.jsonl
 appsettings.*.local.json
 appsettings.Development.json
+
+# Agent worktrees
+.claude/worktrees/

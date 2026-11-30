@@ -1,0 +1,11 @@
+{
+    "apiVersion": 1,
+    "provideMetadata": { "toolbox": { "Fake.Controls": { "200": "Common", "210": "Fancy" } } },
+    "modules": [
+        { "type": "Package", "nugetId": "Beckhoff.TwinCAT.HMI.Framework" },
+        { "type": "Control", "basePath": "./TcHmiButton", "descriptionFile": "Description.json", "toolboxCategory": "Fake.Controls:200" },
+        { "type": "Control", "basePath": "TcHmiFancyButton", "descriptionFile": "Description.json", "toolboxCategory": "Fake.Controls:210" },
+        { "type": "Control", "basePath": "TcHmiMissing", "descriptionFile": "Description.json", "toolboxCategory": "Fake.Controls:200" },
+        { "type": "Function", "basePath": "Helpers", "descriptionFile": "Helper.function.json" }
+    ]
+}

@@ -197,4 +197,44 @@ public sealed class SafetyGateTests : IDisposable
         Assert.Contains("Denied", lines[2]); // activation denied by default
         Assert.Contains("EditSource", lines[3]);
     }
+
+    [Fact]
+    public void Hmi_preview_refused_for_blocked_or_unknown_ads_target()
+    {
+        var gate = CreateGate(o => o.BlockedNetIds = ["5.1.2.3.1.1"]);
+
+        Assert.Equal(SafetyVerdict.Denied, gate.CheckHmiPreview(["127.0.0.1.1.1", "5.1.2.3.1.1"], false, "Desktop.view").Verdict);
+        Assert.Equal(SafetyVerdict.Denied, gate.CheckHmiPreview([null], false, "Desktop.view").Verdict);
+        Assert.Equal(SafetyVerdict.Allowed, gate.CheckHmiPreview(["5.1.2.3.1.2"], false, "Desktop.view").Verdict);
+        Assert.Equal(2, File.ReadAllLines(_logPath).Length); // the guarded preview that passed is not audited
+    }
+
+    [Fact]
+    public void Hmi_preview_writes_need_allow_ads_writes()
+    {
+        var gate = CreateGate();
+        Assert.Equal(SafetyVerdict.Allowed, gate.CheckHmiPreview([null], false, "Desktop.view").Verdict); // no block list
+        Assert.Equal(SafetyVerdict.Denied, gate.CheckHmiPreview([], true, "Desktop.view").Verdict);
+        gate.SetToggles(allowAdsWrites: true, null, null);
+        Assert.Equal(SafetyVerdict.Allowed, gate.CheckHmiPreview([], true, "Desktop.view").Verdict);
+        Assert.Contains("HmiPreview", File.ReadAllText(_logPath));
+    }
+
+    [Fact]
+    public void Hmi_server_changes_are_refused_for_blocked_or_unknown_runtimes_and_only_denials_are_audited()
+    {
+        var gate = CreateGate(o => o.BlockedNetIds = ["5.1.2.3.1.1"]);
+        var blocked = gate.CheckHmiServerTargets(["127.0.0.1.1.1", "005.1.2.3.1.1"], "HmiMapSymbol", "HMI: PLC1.MAIN.bStart");
+        Assert.Equal(SafetyVerdict.Denied, blocked.Verdict);
+        Assert.Contains("5.1.2.3.1.1", blocked.Reason);
+        Assert.Equal(SafetyVerdict.Denied, gate.CheckHmiServerTargets([null], "HmiMapSymbol", "HMI: PLC1.MAIN.bStart").Verdict);
+        Assert.Equal(SafetyVerdict.Allowed, gate.CheckHmiServerTargets(["5.1.2.3.1.2"], "HmiMapSymbol", "HMI: PLC1.MAIN.bStart").Verdict);
+        var lines = File.ReadAllLines(_logPath);
+        Assert.Equal(2, lines.Length);
+        Assert.All(lines, l => Assert.Contains("HmiMapSymbol", l));
+
+        // Without a block list an unknown Net ID is fine (nothing to compare it with).
+        var open = CreateGate();
+        Assert.Equal(SafetyVerdict.Allowed, open.CheckHmiServerTargets([null, "x"], "HmiMapSymbol", "HMI").Verdict);
+    }
 }

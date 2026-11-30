@@ -1,0 +1,8 @@
+{
+  "parameters": [
+    { "name": "data-tchmi-state", "displayName": "State", "visible": true, "type": "tchmi:general#/definitions/Boolean", "category": "Common", "description": "Lamp on.", "readOnly": false, "bindable": true, "heritable": true, "propertyName": "State" },
+    { "name": "data-tchmi-label", "displayName": "Label", "visible": true, "type": "tchmi:general#/definitions/String", "category": "Common", "defaultValue": "LAMP", "bindable": true, "heritable": true, "propertyName": "Label" }
+  ],
+  "virtualRights": [],
+  "description": "A lamp."
+}

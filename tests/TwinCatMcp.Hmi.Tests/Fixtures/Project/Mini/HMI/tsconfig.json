@@ -1,0 +1,11 @@
+{
+  // module none: scripts must be namespace style
+  "compilerOptions": {
+    "module": "none",
+    "target": "ES2022",
+  },
+  "files": [
+    "Functions/Format.ts",
+    "Functions/Stale.ts"
+  ]
+}

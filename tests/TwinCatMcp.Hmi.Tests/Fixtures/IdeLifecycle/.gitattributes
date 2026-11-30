@@ -1,0 +1,2 @@
+# Registry files in the IDE's exact bytes (CRLF or LF as TE2000 writes them, no final newline): never convert.
+* -text

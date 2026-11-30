@@ -1,0 +1,50 @@
+# Sample CI job for a TwinCAT HMI (TE2000) project: validate, compile and render pages without an IDE.
+#
+# Runs scripts/hmi-ci.ps1 from the TwinCAT MCP repository against the HMI project of the repository being built.
+# The agent needs:
+#   - Windows with TE2000 (TwinCAT HMI Engineering) installed: nuget.exe, item templates and the Beckhoff offline
+#     package feed (%ProgramData%\Beckhoff\NuGetPackages) come from it;
+#   - Microsoft Edge (or Chrome; set Hmi:PreviewBrowser) for the headless screenshots;
+#   - node.exe (Visual Studio's MSBuild\Microsoft\VisualStudio\NodeJs, or on PATH) for the TypeScript check;
+#   - for rendering: a TF2000 server license (or an active trial) on the agent. Without one a standalone engineering
+#     server answers HTTP 460 and the render step is skipped with a warning (pass -RequireRender to fail instead).
+# Nothing here opens an XAE, writes the project or talks to a PLC: the render step runs on a private scratch copy
+# whose ADS runtimes and event logger target systems are disabled, and the copy is deleted at the end.
+#
+# GitHub Actions syntax; the same three steps work in Azure Pipelines or GitLab with a Windows runner.
+
+name: hmi-ci
+
+on:
+  pull_request:
+    paths:
+      - 'HMI/**'
+
+jobs:
+  hmi:
+    runs-on: [self-hosted, windows, te2000]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the TwinCAT MCP server
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://example.invalid/your-org/TwinCAT-MCP.git "$env:RUNNER_TEMP\twincat-mcp"
+          dotnet build "$env:RUNNER_TEMP\twincat-mcp\TwinCatMcp.slnx" -c Release
+
+      - name: Validate, compile and render
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\twincat-mcp\scripts\hmi-ci.ps1" `
+            -Server "$env:RUNNER_TEMP\twincat-mcp\src\TwinCatMcp.Server\bin\Release\net10.0\TwinCatMcp.Server.exe" `
+            -Project "$env:GITHUB_WORKSPACE\HMI\HMI.hmiproj" `
+            -Page Desktop.view, Pages/Motors.content, Controls/Motor.usercontrol `
+            -OutDir "$env:RUNNER_TEMP\hmi-ci"
+
+      - name: Keep screenshots and findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hmi-ci
+          path: ${{ runner.temp }}/hmi-ci

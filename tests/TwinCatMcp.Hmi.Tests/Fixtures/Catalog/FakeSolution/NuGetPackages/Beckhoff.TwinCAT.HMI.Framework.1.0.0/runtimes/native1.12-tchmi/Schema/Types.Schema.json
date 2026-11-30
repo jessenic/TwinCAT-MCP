@@ -1,0 +1,20 @@
+{
+    "$schema": "http://json-schema.org/draft-04/schema",
+    "definitions": {
+        "Id": { "title": "Id", "type": "string", "minLength": 1 },
+        "MeasurementValue": { "title": "MeasurementValue", "type": "number" },
+        "HorizontalAlignment": { "title": "HorizontalAlignment", "type": "string", "enum": ["Left", "Center", "Right"] },
+        "SolidColor": {
+            "title": "SolidColor",
+            "type": "object",
+            "propertiesMeta": [ { "name": "color", "displayName": "Color" } ],
+            "properties": { "color": { "type": "string", "description": "A CSS color." } },
+            "required": ["color"]
+        },
+        "Color": { "title": "Color", "anyOf": [ { "$ref": "#/definitions/SolidColor" }, { "type": "null" } ] },
+        "TriggerList": { "title": "TriggerList", "type": "array", "items": { "$ref": "tchmi:framework#/definitions/Trigger" } },
+        "Trigger": { "title": "Trigger", "type": "object", "properties": { "event": { "type": "string" } } },
+        "Symbol": { "title": "Symbol", "type": "object", "frameworkInstanceOf": "TcHmi.Symbol" },
+        "Control": { "type": "object", "frameworkInstanceOf": "TcHmi.Controls.System.TcHmiControl", "frameworkControlType": "TcHmiControl", "frameworkControlNamespace": "TcHmi.Controls.System" }
+    }
+}

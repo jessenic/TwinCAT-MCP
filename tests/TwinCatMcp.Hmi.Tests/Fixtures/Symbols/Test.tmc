@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-made TMC fixture: the element layout of a TwinCAT XAE PLC .tmc, with a struct, a nested struct, arrays
+     (on the symbol, on a member and as an array type), an enum, an alias, FB inheritance, a namespaced library type,
+     hidden members, a pointer and a reference (PointerTo/ReferenceTo attributes) and an IO sub-symbol that repeats a
+     member of an FB instance. -->
+<TcModuleClass xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" GeneratedBy="TwinCAT XAE Plc">
+  <DataTypes>
+    <DataType>
+      <Name Namespace="Tc2_Standard">TON</Name>
+      <BitSize>256</BitSize>
+      <SubItem><Name>IN</Name><Type>BOOL</Type><Comment><![CDATA[ starts timer ]]></Comment><BitSize>8</BitSize><BitOffs>64</BitOffs></SubItem>
+      <SubItem><Name>PT</Name><Type>TIME</Type><BitSize>32</BitSize><BitOffs>96</BitOffs></SubItem>
+      <SubItem><Name>Q</Name><Type>BOOL</Type><BitSize>8</BitSize><BitOffs>128</BitOffs></SubItem>
+      <Properties><Property><Name>PouType</Name><Value>FunctionBlock</Value></Property></Properties>
+    </DataType>
+    <DataType>
+      <Name>ST_Inner</Name>
+      <BitSize>64</BitSize>
+      <SubItem><Name>rValue</Name><Type>REAL</Type><Comment><![CDATA[ Measured value, °C ]]></Comment><BitSize>32</BitSize><BitOffs>0</BitOffs></SubItem>
+      <SubItem><Name>bValid</Name><Type>BOOL</Type><BitSize>8</BitSize><BitOffs>32</BitOffs></SubItem>
+    </DataType>
+    <DataType>
+      <Name>ST_Outer</Name>
+      <BitSize>256</BitSize>
+      <SubItem><Name>stInner</Name><Type>ST_Inner</Type><Comment><![CDATA[ Nested struct ]]></Comment><BitSize>64</BitSize><BitOffs>0</BitOffs></SubItem>
+      <SubItem><Name>aValues</Name><Type>INT</Type><ArrayInfo><LBound>0</LBound><Elements>5</Elements></ArrayInfo><BitSize>80</BitSize><BitOffs>64</BitOffs></SubItem>
+      <SubItem><Name>nCount</Name><Type>T_Count</Type><BitSize>16</BitSize><BitOffs>144</BitOffs></SubItem>
+      <SubItem><Name>aTable</Name><Type>T_Table</Type><BitSize>64</BitSize><BitOffs>160</BitOffs></SubItem>
+      <SubItem><Name>_internal</Name><Type>DINT</Type><BitSize>32</BitSize><BitOffs>224</BitOffs><Properties><Property><Name>hide</Name></Property></Properties></SubItem>
+    </DataType>
+    <DataType>
+      <Name>T_Count</Name>
+      <BitSize>16</BitSize>
+      <BaseType>UINT</BaseType>
+    </DataType>
+    <DataType>
+      <Name>T_Table</Name>
+      <BitSize>64</BitSize>
+      <BaseType>ST_Inner</BaseType>
+      <ArrayInfo><LBound>1</LBound><Elements>2</Elements></ArrayInfo>
+    </DataType>
+    <DataType>
+      <Name>E_Mode</Name>
+      <BitSize>16</BitSize>
+      <BaseType>INT</BaseType>
+      <EnumInfo><Text><![CDATA[Off]]></Text><Enum>0</Enum></EnumInfo>
+      <EnumInfo><Text><![CDATA[Auto]]></Text><Enum>1</Enum></EnumInfo>
+    </DataType>
+    <DataType>
+      <Name>FB_Base</Name>
+      <BitSize>128</BitSize>
+      <SubItem><Name>bEnable</Name><Type>BOOL</Type><Comment><![CDATA[ Inherited input ]]></Comment><BitSize>8</BitSize><BitOffs>64</BitOffs></SubItem>
+      <Properties><Property><Name>PouType</Name><Value>FunctionBlock</Value></Property></Properties>
+    </DataType>
+    <DataType>
+      <Name>FB_Motor</Name>
+      <BitSize>640</BitSize>
+      <ExtendsType>FB_Base</ExtendsType>
+      <SubItem><Name>stOuter</Name><Type>ST_Outer</Type><BitSize>256</BitSize><BitOffs>128</BitOffs></SubItem>
+      <SubItem><Name>tonDelay</Name><Type Namespace="Tc2_Standard">TON</Type><BitSize>256</BitSize><BitOffs>384</BitOffs></SubItem>
+      <SubItem><Name>eMode</Name><Type>E_Mode</Type><BitSize>16</BitSize><BitOffs>640</BitOffs></SubItem>
+      <SubItem><Name>pInner</Name><Type PointerTo="1">ST_Inner</Type><BitSize>64</BitSize><BitOffs>672</BitOffs></SubItem>
+      <SubItem><Name>refInner</Name><Type ReferenceTo="true">ST_Inner</Type><BitSize>64</BitSize><BitOffs>736</BitOffs></SubItem>
+      <SubItem><Name>nSpeed</Name><Type>INT</Type><BitSize>16</BitSize><BitOffs>656</BitOffs><Properties><Property><Name>TcAddressType</Name><Value>Input</Value></Property></Properties></SubItem>
+      <Method><Name>Reset</Name></Method>
+      <Properties><Property><Name>PouType</Name><Value>FunctionBlock</Value></Property></Properties>
+    </DataType>
+  </DataTypes>
+  <Modules>
+    <Module GUID="{00000000-0000-0000-0000-000000000001}" TcSmClass="TComPlcObjDef">
+      <Name>PLC1</Name>
+      <DataAreas>
+        <DataArea>
+          <AreaNo AreaType="InputDst" CreateSymbols="true">0</AreaNo>
+          <Name>PlcTask Inputs</Name>
+          <Symbol>
+            <Name>MAIN.fbMotor.nSpeed</Name>
+            <Comment><![CDATA[ IO-linked speed input ]]></Comment>
+            <BitSize>16</BitSize>
+            <BaseType>INT</BaseType>
+            <Properties><Property><Name>TcAddressType</Name><Value>Input</Value></Property></Properties>
+            <BitOffs>0</BitOffs>
+          </Symbol>
+        </DataArea>
+        <DataArea>
+          <AreaNo AreaType="Internal" CreateSymbols="true">3</AreaNo>
+          <Name>PlcTask Internal</Name>
+          <Symbol>
+            <Name>MAIN.bStart</Name>
+            <Comment><![CDATA[ Start button
+ from the panel ]]></Comment>
+            <BitSize>8</BitSize>
+            <BaseType>BOOL</BaseType>
+            <BitOffs>8</BitOffs>
+          </Symbol>
+          <Symbol>
+            <Name>MAIN.fbMotor</Name>
+            <BitSize>640</BitSize>
+            <BaseType>FB_Motor</BaseType>
+            <BitOffs>64</BitOffs>
+          </Symbol>
+          <Symbol>
+            <Name>GVL.stOuter</Name>
+            <BitSize>256</BitSize>
+            <BaseType>ST_Outer</BaseType>
+            <Properties><Property><Name>TcVarGlobal</Name></Property></Properties>
+            <BitOffs>704</BitOffs>
+          </Symbol>
+          <Symbol>
+            <Name>GVL.aRecipes</Name>
+            <Comment><![CDATA[ Recipes ]]></Comment>
+            <BitSize>768</BitSize>
+            <BaseType>ST_Outer</BaseType>
+            <ArrayInfo><LBound>0</LBound><Elements>3</Elements></ArrayInfo>
+            <Properties><Property><Name>TcVarGlobal</Name></Property></Properties>
+            <BitOffs>960</BitOffs>
+          </Symbol>
+          <Symbol>
+            <Name>GVL.aGrid</Name>
+            <BitSize>96</BitSize>
+            <BaseType>INT</BaseType>
+            <ArrayInfo><LBound>1</LBound><Elements>2</Elements></ArrayInfo>
+            <ArrayInfo><LBound>1</LBound><Elements>3</Elements></ArrayInfo>
+            <BitOffs>1728</BitOffs>
+          </Symbol>
+          <Symbol>
+            <Name>GVL.nHidden</Name>
+            <BitSize>16</BitSize>
+            <BaseType>INT</BaseType>
+            <Properties><Property><Name>tc_no_symbol</Name></Property></Properties>
+            <BitOffs>1824</BitOffs>
+          </Symbol>
+        </DataArea>
+      </DataAreas>
+    </Module>
+  </Modules>
+</TcModuleClass>

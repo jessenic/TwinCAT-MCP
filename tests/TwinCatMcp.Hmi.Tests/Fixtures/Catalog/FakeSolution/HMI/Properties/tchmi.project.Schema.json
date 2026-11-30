@@ -1,0 +1,6 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "definitions": {
+    "Controls_Lamp": { "frameworkControlType": "TcHmi.Controls.System.TcHmiUserControl", "frameworkUserControlConfig": "Controls\\Lamp.usercontrol.json", "type": "object", "id": "tchmi:project#/definitions/Controls_Lamp" }
+  }
+}

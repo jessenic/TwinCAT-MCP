@@ -1,0 +1,9 @@
+{
+    "apiVersion": 1,
+    "provideMetadata": { "toolbox": { "Beckhoff.TwinCAT.HMI.Framework": { "200": "System" } } },
+    "modules": [
+        { "type": "Control", "basePath": "Controls/System/TcHmiControl", "descriptionFile": "Description.json", "toolboxCategory": "Beckhoff.TwinCAT.HMI.Framework:200" },
+        { "type": "Control", "basePath": "Controls/System/TcHmiUserControlHost", "descriptionFile": "Description.json", "toolboxCategory": "Beckhoff.TwinCAT.HMI.Framework:200" },
+        { "type": "Language", "locale": "en", "files": "Lang/Language.en.json" }
+    ]
+}

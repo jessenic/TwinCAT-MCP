@@ -1,0 +1,13 @@
+{
+    "apiVersion": 1,
+    "name": "TcHmiFancyButton",
+    "namespace": "Fake.Controls",
+    "displayName": "Fancy Button",
+    "visible": true,
+    "base": "TcHmi.Controls.Beckhoff.TcHmiButton",
+    "description": "A button with sparkles.",
+    "attributes": [
+        { "name": "data-tchmi-sparkles", "propertyName": "Sparkles", "type": "tchmi:general#/definitions/INT16", "category": "Common", "bindable": true, "heritable": true },
+        { "name": "data-tchmi-palette", "propertyName": "Palette", "type": "tchmi:framework#/definitions/NoSuchType", "category": "Colors", "bindable": true, "heritable": true }
+    ]
+}

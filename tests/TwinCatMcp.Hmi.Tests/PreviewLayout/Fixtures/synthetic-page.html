@@ -1,0 +1,107 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Layout harvest test page</title>
+<!--
+  A hand-made page with the DOM shape TcHmi renders (Controls 14.5 / Framework 14.4 templates and styles), used by
+  the opt-in Edge harvest test. Each control is set up for one finding or one non-finding.
+-->
+<style>
+  html, body { margin: 0; padding: 0; font-family: Arial, sans-serif; font-size: 12px; }
+  .TcHmi_Controls_System_TcHmiControl { position: absolute; box-sizing: border-box; }
+  .TcHmi_Controls_System_TcHmiView { overflow: auto; }
+  .TcHmi_Controls_System_TcHmiRegion { overflow: auto; }
+  .TcHmi_Controls_System_TcHmiRegion-template { position: relative; overflow: hidden; }
+  .TcHmi_Controls_System_TcHmiUserControlHost { overflow: hidden; }
+  .TcHmi_Controls_Beckhoff_TcHmiButton { overflow: hidden; display: flex; background: #ddd; }
+  .TcHmi_Controls_Beckhoff_TcHmiButton-template { position: relative; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; }
+  .TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text { width: 100%; white-space: nowrap; text-align: center; }
+  .TcHmi_Controls_Beckhoff_TcHmiTextblock { overflow: hidden; display: flex; align-items: flex-start; justify-content: flex-start; text-align: left; }
+  .TcHmi_Controls_Beckhoff_TcHmiTextblock-template { display: grid; height: 100%; width: 100%; }
+  .TcHmi_Controls_Beckhoff_TcHmiTextblock-template-text-container { align-self: start; justify-self: start; text-align: left; }
+  .TcHmi_Controls_Beckhoff_TcHmiNumericInput { overflow: hidden; }
+  .TcHmi_Controls_Beckhoff_TcHmiNumericInput-template { position: relative; width: 100%; height: 100%; }
+  .TcHmi_Controls_Beckhoff_TcHmiNumericInput-template-input { white-space: pre; overflow: hidden; padding: 2px; width: 100%; height: 100%; border: none; box-sizing: border-box; font: inherit; }
+</style>
+</head>
+<body>
+<div id="Desktop" data-tchmi-type="TcHmi.Controls.System.TcHmiView" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_System_TcHmiView" style="left:0;top:0;width:1000px;height:700px">
+
+  <div id="BtnOk" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:10px;top:10px;width:100px;height:40px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiButton-template"><span class="TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text">OK</span></div>
+  </div>
+
+  <div id="BtnLong" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:120px;top:10px;width:60px;height:24px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiButton-template"><span class="TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text">A much too long button caption</span></div>
+  </div>
+
+  <div id="LabelWrap" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiTextblock" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiTextblock" style="left:10px;top:60px;width:80px;height:20px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template"><div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template-text-container">Wrapped label text that needs several lines</div></div>
+  </div>
+
+  <div id="LabelNoWrap" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiTextblock" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiTextblock" style="left:10px;top:90px;width:60px;height:20px;white-space:nowrap">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template"><div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template-text-container">Nowrap label wider than its box</div></div>
+  </div>
+
+  <div id="LabelFits" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiTextblock" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiTextblock" style="left:10px;top:120px;width:150px;height:20px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template"><div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template-text-container">Short</div></div>
+  </div>
+
+  <div id="Num" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiNumericInput" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiNumericInput" style="left:10px;top:150px;width:50px;height:30px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiNumericInput-template"><input class="TcHmi_Controls_Beckhoff_TcHmiNumericInput-template-input" value="1234567890.123456"></div>
+  </div>
+
+  <div id="Host" data-tchmi-type="TcHmi.Controls.System.TcHmiUserControlHost" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_System_TcHmiUserControlHost" style="left:200px;top:100px;width:100px;height:50px;background:#eef">
+    <div id="Host.Inner" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiTextblock" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiTextblock" style="left:60px;top:10px;width:80px;height:20px">
+      <div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template"><div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template-text-container">Inner</div></div>
+    </div>
+    <div id="Host.Panel" data-tchmi-type="TcHmi.Controls.System.TcHmiContainer" class="TcHmi_Controls_System_TcHmiControl" style="left:0;top:0;width:100px;height:50px">
+      <div id="Host.Deep" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:10px;top:120px;width:60px;height:40px">
+        <div class="TcHmi_Controls_Beckhoff_TcHmiButton-template"><span class="TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text">Deep</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="Hidden" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:10px;top:10px;width:100px;height:40px;visibility:hidden">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiButton-template"><span class="TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text">Hidden twin</span></div>
+  </div>
+
+  <div id="Gone" data-tchmi-type="TcHmi.Controls.System.TcHmiContainer" class="TcHmi_Controls_System_TcHmiControl" style="left:10px;top:200px;width:100px;height:40px;display:none">
+    <div id="GoneChild" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:0;top:0;width:100px;height:40px"></div>
+  </div>
+
+  <div id="Faded" data-tchmi-type="TcHmi.Controls.System.TcHmiContainer" class="TcHmi_Controls_System_TcHmiControl" style="left:10px;top:250px;width:100px;height:40px;opacity:0">
+    <div id="FadedChild" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:0;top:0;width:100px;height:40px"></div>
+  </div>
+
+  <div id="Zero" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiImage" class="TcHmi_Controls_System_TcHmiControl" style="left:10px;top:300px;width:0;height:40px"></div>
+
+  <div id="Small" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiCheckbox" class="TcHmi_Controls_System_TcHmiControl" style="left:10px;top:350px;width:20px;height:20px;background:#ccc"></div>
+
+  <div id="Region" data-tchmi-type="TcHmi.Controls.System.TcHmiRegion" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_System_TcHmiRegion" style="left:400px;top:100px;width:200px;height:100px;z-index:3">
+    <div class="TcHmi_Controls_System_TcHmiRegion-template" style="width:200px;height:400px">
+      <div id="RegionContent" data-tchmi-type="TcHmi.Controls.System.TcHmiContent" class="TcHmi_Controls_System_TcHmiControl" style="left:0;top:0;width:200px;height:400px">
+        <div id="RegionLow" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:10px;top:300px;width:100px;height:40px">
+          <div class="TcHmi_Controls_Beckhoff_TcHmiButton-template"><span class="TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text">Scrolled to</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="Back" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiRectangle" class="TcHmi_Controls_System_TcHmiControl" style="left:650px;top:100px;width:200px;height:100px;background:#efe"></div>
+  <div id="OnBack" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiTextblock" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiTextblock" style="left:660px;top:110px;width:100px;height:20px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template"><div class="TcHmi_Controls_Beckhoff_TcHmiTextblock-template-text-container">On background</div></div>
+  </div>
+  <div id="Cross" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:820px;top:150px;width:100px;height:40px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiButton-template"><span class="TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text">Cross</span></div>
+  </div>
+
+  <div id="Far" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiButton" class="TcHmi_Controls_System_TcHmiControl TcHmi_Controls_Beckhoff_TcHmiButton" style="left:950px;top:400px;width:100px;height:40px">
+    <div class="TcHmi_Controls_Beckhoff_TcHmiButton-template"><span class="TcHmi_Controls_Beckhoff_TcHmiButton-template-content-text">Far</span></div>
+  </div>
+
+  <div id="Bulk" data-tchmi-type="TcHmi.Controls.System.TcHmiContainer" class="TcHmi_Controls_System_TcHmiControl" style="left:10px;top:450px;width:900px;height:200px"></div>
+</div>
+</body>
+</html>

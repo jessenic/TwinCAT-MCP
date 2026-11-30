@@ -1,0 +1,24 @@
+{
+    "apiVersion": 1,
+    "name": "TcHmiButton",
+    "namespace": "TcHmi.Controls.Beckhoff",
+    "displayName": "Button",
+    "visible": true,
+    "base": "TcHmi.Controls.System.TcHmiControl",
+    "description": "A simple button.",
+    "properties": { "geometry": { "width": 100, "height": 50 } },
+    "dataTypes": [ { "schema": "Schema/Types.Schema.json" } ],
+    "attributes": [
+        { "name": "data-tchmi-text", "propertyName": "Text", "displayName": "Text", "type": "tchmi:general#/definitions/String", "category": "Common", "description": "Button text.", "bindable": true, "visible": true, "themeable": "Standard", "heritable": true, "defaultValue": null, "defaultValueInternal": "" },
+        { "name": "data-tchmi-text-horizontal-alignment", "propertyName": "TextHorizontalAlignment", "type": "tchmi:framework#/definitions/HorizontalAlignment", "category": "Text", "bindable": true, "heritable": true, "defaultValueInternal": "Center" },
+        { "name": "data-tchmi-text-color", "propertyName": "TextColor", "type": "tchmi:framework#/definitions/SolidColor", "category": "Colors", "bindable": true, "heritable": true },
+        { "name": "data-tchmi-mode", "propertyName": "Mode", "type": "tchmi:framework#/definitions/ButtonMode", "category": "Common", "bindable": true, "heritable": true, "defaultValueInternal": "Push" },
+        { "name": "data-tchmi-width", "propertyName": "Width", "type": "tchmi:framework#/definitions/MeasurementValue", "category": "Layout", "description": "Redeclared by the button.", "bindable": true, "heritable": true, "defaultValueInternal": 100 },
+        { "name": "data-tchmi-state-symbol", "propertyName": "StateSymbol", "type": "tchmi:framework#/definitions/TcHmi.Controls.Beckhoff.TcHmiButton.StateSymbol", "category": "Common", "bindable": false, "heritable": true },
+        { "name": "data-tchmi-keyboard", "propertyName": "Keyboard", "type": "tchmi:framework#/definitions/Control", "category": "Common", "bindable": true, "heritable": true },
+        { "name": "data-tchmi-partner", "propertyName": "Partner", "type": "tchmi:framework#/definitions/TcHmi.Controls.Beckhoff.TcHmiButton", "category": "Common", "bindable": true, "heritable": true }
+    ],
+    "events": [
+        { "name": ".onToggled", "displayName": ".onToggled", "category": "Button", "description": "Toggled.", "heritable": true }
+    ]
+}

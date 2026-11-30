@@ -1,0 +1,11 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# TcXaeShell Solution File, Format Version 11.00
+VisualStudioVersion = 17.10.35827.194
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{B1E792BE-AA5F-4E3C-8C82-674BF9C0715B}") = "Mini", "Mini\Mini.tsproj", "{11111111-1111-1111-1111-111111111111}"
+EndProject
+Project("{FE7A1B72-C5B7-4D7C-BB7D-76384D4DE8E1}") = "HMI", "HMI\HMI.hmiproj", "{22222222-2222-2222-2222-222222222222}"
+EndProject
+Global
+EndGlobal

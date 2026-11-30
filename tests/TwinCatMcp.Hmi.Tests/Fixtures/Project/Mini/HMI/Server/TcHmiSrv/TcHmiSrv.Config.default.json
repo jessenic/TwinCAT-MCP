@@ -1,0 +1,21 @@
+{
+  "ALLOWED_ORIGINS": [],
+  "CERTIFICATE": "-----BEGIN CERTIFICATE-----FAKE-SECRET-certificate-----END CERTIFICATE-----",
+  "KEY": "-----BEGIN PRIVATE KEY-----FAKE-SECRET-private-key-----END PRIVATE KEY-----",
+  "KEYPASSWORD": "FAKE-SECRET-key-password",
+  "SELFSIGNEDROOTCA": "FAKE-SECRET-root-ca",
+  "SELFSIGNEDROOTCAKEY": "FAKE-SECRET-root-ca-key",
+  "TEMPDH": "FAKE-SECRET-dh-params",
+  "CLIENTCERTIFICATES": { "client1": "FAKE-SECRET-client-certificate" },
+  "USERGROUPUSERS": { "__SystemAdministrator": { "PASSWORD": "FAKE-SECRET-hash", "SALT": "FAKE-SECRET-salt" } },
+  "EXTENSIONS": {
+    "ADS": { "ENABLED": true, "NAME": "ADS", "PATH": "TcHmiAds", "REQUIRED": true, "CERTIFICATE": "FAKE-SECRET-ext-cert", "METADATA": { "migrationVersion": "1.0" } },
+    "TcHmiEventLogger": { "ENABLED": false, "NAME": "TcHmiEventLogger", "PATH": "..\\..\\Packages\\X", "SECRET": "FAKE-SECRET-ext-secret" }
+  },
+  "VIRTUALDIRECTORIES": {
+    "/": "..\\..\\HMI\\",
+    "/Beckhoff.TwinCAT.HMI.Framework": "..\\..\\Packages\\Beckhoff.TwinCAT.HMI.Framework.14.4.5\\runtimes\\native1.12-tchmi",
+    "/keys": "FAKE-SECRET-virtual-directory-named-key"
+  },
+  "SYMBOLS": { "PLC1.MAIN.bStart": { "MAPPING": "FAKE-SECRET-srv-symbol" } }
+}

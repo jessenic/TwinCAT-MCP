@@ -71,6 +71,62 @@ public sealed class SafetyGate
     }
 
     /// <summary>
+    /// Gate for rendering a TwinCAT HMI page in the preview browser. A rendered page talks to its engineering
+    /// server, and through the server's ADS extension to the PLCs in <paramref name="adsNetIds"/> (the enabled ADS
+    /// runtimes), so the preview is refused when one of them is on <see cref="SafetyOptions.BlockedNetIds"/>, or
+    /// cannot be determined while a block list is configured. The page's write guard is lifted
+    /// (<paramref name="allowWrites"/>) only when <see cref="SafetyOptions.AllowAdsWrites"/> is on. A guarded
+    /// preview that passes is not audited (it only reads); everything else is.
+    /// </summary>
+    public SafetyDecision CheckHmiPreview(IEnumerable<string?> adsNetIds, bool allowWrites, string subject)
+    {
+        var ids = adsNetIds.ToList();
+        var blocked = ids.Where(IsBlocked).Select(TryNormalizeNetId).Distinct().ToList();
+        SafetyDecision decision;
+        if (blocked.Count > 0)
+            decision = SafetyDecision.Deny(
+                $"The HMI server's ADS extension connects to {string.Join(", ", blocked)}, which is on Safety:BlockedNetIds; the preview of {subject} is refused, because a rendered page reaches that PLC through the server.");
+        else if (_blockedNetIds.Count > 0 && ids.Any(id => TryNormalizeNetId(id) is null))
+            decision = SafetyDecision.Deny(
+                $"The preview of {subject} is refused: Safety:BlockedNetIds is configured but the Net ID of an ADS runtime of the HMI server could not be determined.");
+        else if (allowWrites && !_options.AllowAdsWrites)
+            decision = SafetyDecision.Deny(
+                "allowPreviewWrites lifts the preview write guard, which needs Safety:AllowAdsWrites=true (set_safety_toggles). Without it every write the page tries is blocked and reported.");
+        else if (allowWrites)
+            decision = SafetyDecision.Allow("Preview writes permitted: Safety:AllowAdsWrites is true; the guard only records what the page writes.");
+        else
+            return SafetyDecision.Allow("Guarded preview: the page's writes are blocked.");
+
+        _audit.Record("HmiPreview", subject, decision);
+        return decision;
+    }
+
+    /// <summary>
+    /// Gate for a TwinCAT HMI server change that reaches the PLCs behind the server's ADS extension (mapping a PLC
+    /// symbol into the server: the server then reads it from the runtime in <paramref name="adsNetIds"/>). Denied, and
+    /// audited, when one of the enabled ADS runtimes is on <see cref="SafetyOptions.BlockedNetIds"/>, or when a block
+    /// list is configured and a runtime's Net ID cannot be determined. An allowed check is not audited here: the
+    /// caller audits the operation itself through <see cref="CheckAutomationOperation"/>.
+    /// </summary>
+    public SafetyDecision CheckHmiServerTargets(IEnumerable<string?> adsNetIds, string operationName, string subject)
+    {
+        var ids = adsNetIds.ToList();
+        var blocked = ids.Where(IsBlocked).Select(TryNormalizeNetId).Distinct().ToList();
+        SafetyDecision decision;
+        if (blocked.Count > 0)
+            decision = SafetyDecision.Deny(
+                $"The HMI server's ADS extension connects to {string.Join(", ", blocked)}, which is on Safety:BlockedNetIds; {operationName} ({subject}) is refused. The block list is configuration-only.");
+        else if (_blockedNetIds.Count > 0 && ids.Any(id => TryNormalizeNetId(id) is null))
+            decision = SafetyDecision.Deny(
+                $"{operationName} ({subject}) is refused: Safety:BlockedNetIds is configured but the Net ID of an ADS runtime of the HMI server could not be determined.");
+        else
+            return SafetyDecision.Allow("No ADS runtime of the HMI server is on Safety:BlockedNetIds.");
+
+        _audit.Record(operationName, subject, decision);
+        return decision;
+    }
+
+    /// <summary>
     /// Returns the canonical "a.b.c.d.e.f" form of an AMS Net ID (each part a byte, no leading zeros), or
     /// null when <paramref name="amsNetId"/> isn't one.
     /// </summary>

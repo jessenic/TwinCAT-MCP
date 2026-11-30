@@ -109,6 +109,42 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
     public Task<XaeShellConnection> GetXaeShellConnectionAsync(CancellationToken ct) =>
         RunAsync(ReadConnection);
 
+    /// <summary>
+    /// Ends the XAE process this server launched, for when it stopped responding (a stalled open, a hidden modal):
+    /// killing it fails the pending COM call, which frees the STA thread, and the session then disconnects. Refused
+    /// for an attached XAE, which belongs to the user. Unsaved changes in that XAE are lost.
+    /// </summary>
+    public async Task<string> TerminateOwnedXaeAsync(CancellationToken ct)
+    {
+        if (!_ownsDte || _ownedProcessId is not { } pid)
+            throw new InvalidOperationException(_attachedInstance is { } attached
+                ? $"The attached XAE (process {attached.ProcessId}) was not launched by this server; it is never terminated. Close it yourself if it is stuck."
+                : "This server has not launched an XAE (or could not tell which process it was), so there is nothing to terminate.");
+
+        using (var process = System.Diagnostics.Process.GetProcessById(pid))
+        {
+            if (!process.ProcessName.Equals("TcXaeShell", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Process {pid} is no longer an XAE Shell; nothing terminated.");
+            process.Kill();
+            process.WaitForExit(10_000);
+        }
+        // The stalled call (if any) now fails; let it finish so the STA thread is free again.
+        if (_pendingOpen is { } pending)
+        {
+            try { await pending.WaitAsync(TimeSpan.FromSeconds(30), ct); } catch (Exception ex) when (ex is not OperationCanceledException) { }
+            (_pendingOpen, _pendingOpenPath) = (null, null);
+        }
+        // The process is gone: only release the proxy. Quitting it (DisconnectCore's path for an owned XAE) would
+        // fail with RPC_S_SERVER_UNAVAILABLE.
+        await RunAsync(() =>
+        {
+            _ownsDte = false;
+            DisconnectCore();
+            return 0;
+        });
+        return $"Terminated the XAE this server launched (process {pid}) and disconnected; unsaved changes in it are lost.";
+    }
+
     public Task<XaeShellConnection> DisconnectXaeShellAsync(CancellationToken ct) =>
         RunAsync(() =>
         {
@@ -149,7 +185,55 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
     /// </summary>
     public event Action<string>? ProjectOpened;
 
-    public Task<ProjectInfo> OpenProjectAsync(string path, CancellationToken ct) =>
+    private Task<ProjectInfo>? _pendingOpen;
+    private string? _pendingOpenPath;
+    private int? _ownedProcessId;
+
+    /// <summary>
+    /// Opens a solution, watching the call instead of blocking blind. Solution.Open runs on the STA thread and can
+    /// stall: TE2000 waits on modal prompts that SuppressUI does not silence, and an invisible automation-launched
+    /// XAE was seen to stall for minutes with no dialog at all (not reproducible afterwards). Every other XAE tool
+    /// queues behind such a call, so after <see cref="AutomationOptions.OpenTimeoutSeconds"/> (or as soon as the XAE
+    /// shows a modal dialog) the tool returns an error naming the process; the open itself keeps running and
+    /// completes the session state if it finishes later. <see cref="TerminateOwnedXaeAsync"/> recovers when it never
+    /// does.
+    /// </summary>
+    public async Task<ProjectInfo> OpenProjectAsync(string path, CancellationToken ct)
+    {
+        if (_pendingOpen is { IsCompleted: false })
+            throw new InvalidOperationException(
+                $"XAE is still opening '{_pendingOpenPath}'. Wait and check get_project_status, or end the server-launched XAE with disconnect_xae_shell terminate=true.");
+
+        var call = OpenCoreAsync(path, ct);
+        var timeout = TimeSpan.FromSeconds(Math.Max(30, _options.OpenTimeoutSeconds));
+        var started = DateTime.UtcNow;
+        while (!call.IsCompleted)
+        {
+            await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(2), ct));
+            ct.ThrowIfCancellationRequested();
+            if (call.IsCompleted)
+                break;
+            var processId = _ownedProcessId ?? _attachedInstance?.ProcessId;
+            if (processId is { } pid && Hmi.HmiIdeGuard.FindModalDialogs(pid) is { Count: > 0 } dialogs)
+            {
+                (_pendingOpen, _pendingOpenPath) = (call, path);
+                throw new InvalidOperationException(
+                    $"XAE (process {pid}) is waiting for a dialog while opening '{path}': {string.Join("; ", dialogs)}. " +
+                    "Answer it in XAE (the server never answers IDE dialogs); the open then continues.");
+            }
+            if (DateTime.UtcNow - started > timeout)
+            {
+                (_pendingOpen, _pendingOpenPath) = (call, path);
+                throw new TimeoutException(
+                    $"XAE{(processId is { } p ? $" (process {p})" : "")} has not finished opening '{path}' after {(int)timeout.TotalSeconds} s and shows no dialog. " +
+                    "Other XAE tools wait behind it. Check again later with get_project_status, or, if it stays stuck, end it with disconnect_xae_shell terminate=true" +
+                    (_ownsDte ? " (allowed: this server launched it)" : " (not allowed: this XAE was attached, close it yourself)") + " and open the project again.");
+            }
+        }
+        return await call;
+    }
+
+    private Task<ProjectInfo> OpenCoreAsync(string path, CancellationToken ct) =>
         RunAsync(() =>
         {
             RefreshAttachedProject();
@@ -197,7 +281,10 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
         });
 
     public Task<ProjectInfo> GetProjectStatusAsync(CancellationToken ct) =>
-        RunAsync(() =>
+        // While a stalled open holds the STA thread, answer without queueing behind it.
+        _pendingOpen is { IsCompleted: false }
+            ? Task.FromResult(new ProjectInfo(Open: false, _pendingOpenPath, FullName: "(still opening)"))
+            : RunAsync(() =>
         {
             RefreshAttachedProject();
             return new ProjectInfo(
@@ -226,7 +313,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
                 var index = i;
                 var document = RetryIfComBusy(() => documents.Item(index));
                 var name = TryGetString(() => (string)document.FullName);
-                if (string.IsNullOrEmpty(name) || !string.Equals(Path.GetFullPath(name), full, StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrEmpty(name) || !SameDocument(name, full))
                     continue;
                 var saved = RetryIfComBusy(() => (bool)document.Saved);
                 // vsSaveChanges: 1 = Yes, 2 = No. Unsaved edits are saved so the tool's change applies on top of them.
@@ -960,6 +1047,8 @@ catch (Exception ex)
                 "see HKEY_CLASSES_ROOT for 'TcXaeShell.DTE.*' entries to confirm.)");
 
         _logger.LogInformation("Creating XAE Shell DTE instance via auto-detected ProgID '{ProgId}'.", progId);
+        // The process this server launches is the only one it may ever terminate (TerminateOwnedXaeAsync).
+        var existing = System.Diagnostics.Process.GetProcessesByName("TcXaeShell").Select(p => p.Id).ToHashSet();
         var type = Type.GetTypeFromProgID(progId)
             ?? throw new InvalidOperationException($"Auto-detected COM ProgID '{progId}' resolved during discovery but not on re-lookup — this shouldn't happen.");
         dynamic dte = Activator.CreateInstance(type)
@@ -972,6 +1061,8 @@ catch (Exception ex)
         // every caller of GetOrCreateDte() gets back a DTE that's actually ready to be driven.
         _logger.LogInformation("Waiting for the XAE Shell to finish starting up...");
         RetryIfComBusy(() => { _ = (string)dte.Name; });
+        var launched = System.Diagnostics.Process.GetProcessesByName("TcXaeShell").Select(p => p.Id).Where(id => !existing.Contains(id)).ToList();
+        _ownedProcessId = launched.Count == 1 ? launched[0] : null;
 
         // A DTE created via Activator.CreateInstance starts in "automation controlled" mode: it stays
         // invisible regardless of MainWindow.Visible and quits as soon as this process disconnects.
@@ -1576,7 +1667,12 @@ catch (Exception ex)
         {
             ReleaseComObject(ref _dte);
             _ownsDte = false;
+            _ownedProcessId = null;
             _attachedInstance = null;
+            // The HMI watchdog must watch the next connection's process, never this one's.
+            _hmiProcessId = 0;
+            if (_hmiPending is { IsCompleted: true })
+                _hmiPending = null;
             _selectedTwinCatProject = null;
             _openProjectPath = null;
         }

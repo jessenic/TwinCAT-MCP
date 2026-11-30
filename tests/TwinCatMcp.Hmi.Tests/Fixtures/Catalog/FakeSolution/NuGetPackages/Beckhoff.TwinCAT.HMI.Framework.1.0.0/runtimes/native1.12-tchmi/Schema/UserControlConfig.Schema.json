@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema",
+  "description": "Test fixture: the shape of a user control configuration, reduced to what the tests check.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "pattern": "^data-tchmi-" },
+          "propertyName": { "type": "string", "minLength": 1 },
+          "propertySetterName": { "type": "string" },
+          "propertyGetterName": { "type": "string", "minLength": 1 },
+          "displayName": { "type": "string" },
+          "visible": { "type": "boolean" },
+          "themeable": { "type": "string", "enum": ["None", "Standard", "Advanced"] },
+          "type": { "type": "string", "minLength": 6, "pattern": "^tchmi:" },
+          "category": { "type": "string" },
+          "description": { "type": "string" },
+          "requiredOnCompile": { "type": "boolean" },
+          "refTo": { "type": "string" },
+          "readOnly": { "type": "boolean" },
+          "bindable": { "type": "boolean" },
+          "heritable": { "type": "boolean" },
+          "defaultValue": {},
+          "defaultValueInternal": {}
+        },
+        "additionalProperties": false,
+        "required": ["name", "displayName", "visible", "type", "category", "readOnly", "bindable", "heritable"]
+      }
+    },
+    "virtualRights": { "type": "array" },
+    "description": { "type": "string" }
+  },
+  "additionalProperties": false,
+  "required": ["parameters"]
+}

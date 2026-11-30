@@ -1,0 +1,13 @@
+{
+  "note": "Built from recorded WebSocket traffic of the views, contents and user controls of a 14.x project loaded through engineering.html (TcHmi framework 14.4.5, server 14.5.73). Add a name only after recording that it is a read; everything not listed is dropped.",
+  "requestTypes": [ "ReadWrite", "Subscription" ],
+  "readCommandOptions": [ "SendErrorMessage", "ProcessTimingAsTimespan", "SendWriteValue" ],
+  "readOnlyFunctions": [ "GetServerInformation", "Diagnostics", "DefaultAuthExtension", "DefaultUserGroup", "IsAuthRequired", "GetCurrentUser", "ListSymbols" ],
+  "queryFunctions": [ "__FrameworkHandshake", "SubscribeEvents", "GetDefinitions" ],
+  "engineeringEvent": {
+    "symbol": "CreateEvent",
+    "domain": "TcHmiSrv",
+    "name": "ENGINEERING_FRAMEWORK_COMMAND",
+    "commands": [ "RegisterSyncView", "RequestCurrentPartialContent", "RequestCurrentPartialContents" ]
+  }
+}

@@ -1,0 +1,32 @@
+{
+    "ANALYZE_MAPPINGUSAGE": false,
+    "AUTHCLIENTCERTIFICATE": "FAKE-SECRET-LEGACY-CERTIFICATE-0000",
+    "KEY": "-----BEGIN PRIVATE KEY-----\nFAKE-SECRET-LEGACY-KEY-1111\n-----END PRIVATE KEY-----",
+    "EXTENSIONS": {
+        "ADS": { "NAME": "ADS", "ENABLED": true }
+    },
+    "SYMBOLS": {
+        "ADS.ListSymbols": {
+            "ACCESS": 3,
+            "DOMAIN": "ADS",
+            "HIDDEN": true,
+            "MAPPING": "ListSymbols",
+            "SCHEMA": { "function": true },
+            "USEMAPPING": true
+        },
+        "PLC.MAIN.rSpeed": {
+            "ACCESS": 3,
+            "CUSTOMERDATA": "FAKE-SECRET-LEGACY-CUSTOMERDATA-2222",
+            "DOMAIN": "ADS",
+            "HIDDEN": false,
+            "MAPPING": "PLC::MAIN::rSpeed",
+            "SCHEMA": { "$ref": "tchmi:general#/definitions/INT" },
+            "USEMAPPING": true
+        }
+    },
+    "USERGROUPUSERS": {
+        "__SystemAdministrators": {
+            "Administrator": { "PASSWORD": "FAKE-SECRET-LEGACY-PASSWORDHASH-3333", "SALT": "FAKE-SECRET-LEGACY-SALT-4444" }
+        }
+    }
+}

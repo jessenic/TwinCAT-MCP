@@ -1,0 +1,15 @@
+{
+  "function": {
+    "name": "ProjectFunc",
+    "namespace": "TcHmi.Functions.HMI",
+    "displayName": "ProjectFunc",
+    "description": "",
+    "category": "",
+    "returnValue": { "type": "tchmi:general#/definitions/VOID" },
+    "visible": true,
+    "arguments": [ { "name": "x", "displayName": "x", "type": "tchmi:general#/definitions/Number", "description": "", "required": true, "bindable": true } ]
+  },
+  "apiVersion": 1,
+  "version": { "full": "0.0.0.0" },
+  "dependencyFiles": [ { "name": "ProjectFunc.js", "type": "JavaScript" } ]
+}

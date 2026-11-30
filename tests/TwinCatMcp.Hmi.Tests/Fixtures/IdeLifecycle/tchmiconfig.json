@@ -1,0 +1,46 @@
+{
+  "startupView": "Desktop.view",
+  "loginPage": "",
+  "activeTheme": "Base",
+  "dependencyFiles": [
+    {
+      "name": "Fonts/Fonts.css",
+      "description": "",
+      "type": "Stylesheet"
+    },
+    {
+      "name": "Scripts/Legacy.js",
+      "description": "",
+      "type": "JavaScript"
+    }
+  ],
+  "userControls": [
+    {
+      "url": "Controls/Motor.usercontrol"
+    }
+  ],
+  "controls": [],
+  "content": [
+    {
+      "url": "Pages/Motors.content",
+      "preload": true,
+      "keepAlive": false,
+      "loadSync": false,
+      "preloadBindings": false
+    }
+  ],
+  "views": [
+    {
+      "url": "Desktop.view",
+      "preload": false,
+      "keepAlive": false,
+      "preloadBindings": false
+    }
+  ],
+  "userFunctions": [
+    {
+      "url": "Scripts/Legacy.js"
+    }
+  ],
+  "symbols": {}
+}

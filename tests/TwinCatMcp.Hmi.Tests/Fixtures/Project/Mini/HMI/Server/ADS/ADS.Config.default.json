@@ -1,0 +1,17 @@
+{
+  "ENABLE_READ_BEFORE_WRITE": true,
+  "RUNTIMES": {
+    "PLC1": {
+      "ENABLED": true,
+      "NETID": "192.168.99.1.1.1",
+      "PORT": 851,
+      "READ_ONLY": false,
+      "PASSWORD": "FAKE-SECRET-ads-runtime-password",
+      "SYMBOLS": { "PLC1.MAIN.bStart": { "DOMAIN": "ADS", "MAPPING": "FAKE-SECRET-symbol-should-not-be-read" } },
+      "USE_WHITELISTING": false
+    },
+    "PLC2": { "ENABLED": false, "NETID": "192.168.99.2.1.1", "PORT": 852, "READ_ONLY": true }
+  },
+  "TOKEN": "FAKE-SECRET-ads-token",
+  "TIMEOUT": "PT5S"
+}

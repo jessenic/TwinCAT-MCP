@@ -1,0 +1,3 @@
+    <Content Include="Conveyor.view">
+      <SubType>Content</SubType>
+    </Content>

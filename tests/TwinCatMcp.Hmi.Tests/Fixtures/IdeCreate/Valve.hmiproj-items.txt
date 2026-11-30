@@ -1,0 +1,8 @@
+    <Folder Include="Machines\" />
+    <Content Include="Machines\Valve.usercontrol">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Machines\Valve.usercontrol.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Machines\Valve.usercontrol</DependentUpon>
+    </Content>

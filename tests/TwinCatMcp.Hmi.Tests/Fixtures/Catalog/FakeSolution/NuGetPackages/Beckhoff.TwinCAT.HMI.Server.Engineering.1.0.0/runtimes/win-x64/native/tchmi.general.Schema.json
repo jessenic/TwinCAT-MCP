@@ -1,0 +1,11 @@
+{
+    "definitions": {
+        "Any": {},
+        "Null": { "type": "null" },
+        "Boolean": { "type": "boolean" },
+        "String": { "type": "string" },
+        "SpecialNumberValues": { "type": "string", "enum": ["NaN", "Infinity", "-Infinity"] },
+        "Number": { "anyOf": [ { "$ref": "tchmi:general#/definitions/SpecialNumberValues" }, { "type": "number" } ] },
+        "INT16": { "type": "integer", "minimum": -32768, "maximum": 32767 }
+    }
+}

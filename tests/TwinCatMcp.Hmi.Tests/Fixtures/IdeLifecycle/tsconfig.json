@@ -1,0 +1,13 @@
+{
+  "compileOnSave": true,
+  "compilerOptions": {
+    "module": "none",
+    "target": "ES2022"
+  },
+  "exclude": [
+    "bin/"
+  ],
+  "files": [
+    "Scripts/Legacy.ts"
+  ]
+}

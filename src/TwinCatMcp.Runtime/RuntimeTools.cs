@@ -25,7 +25,7 @@ public static class RuntimeTools
         "The remote target needs an ADS route to this PC.")]
     public static async Task<string> ConnectAds(
         AdsConnectionManager connections,
-        [Description("AMS Net ID of the target, e.g. '5.111.17.113.1.1' (a remote PLC's Net ID, not its IP address) or '127.0.0.1.1.1'. Omit to keep the current target.")] string? amsNetId = null,
+        [Description("AMS Net ID of the target, e.g. '192.168.0.10.1.1' (a remote PLC's Net ID, not its IP address) or '127.0.0.1.1.1'. Omit to keep the current target.")] string? amsNetId = null,
         [Description("AMS port of the target, e.g. 851 for PLC runtime 1. Omit to keep the current port.")] int? port = null,
         CancellationToken cancellationToken = default)
     {

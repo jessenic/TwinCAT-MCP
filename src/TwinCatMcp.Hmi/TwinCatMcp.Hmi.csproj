@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- TwinCAT HMI (TE2000) project model, page markup, control catalog and symbols. File-based and COM-free:
+       the XAE-dependent tools live in TwinCatMcp.Automation, which references this library. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TwinCatMcp.Hmi.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The preview write guard: init script and its allow-list, read by HmiPreviewGuard. -->
+    <EmbeddedResource Include="Preview\Guard\PreviewGuard.js" LogicalName="TwinCatMcp.Hmi.Preview.Guard.PreviewGuard.js" />
+    <EmbeddedResource Include="Preview\Guard\PreviewGuardAllowList.json" LogicalName="TwinCatMcp.Hmi.Preview.Guard.PreviewGuardAllowList.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Win32_Process command lines for the engineering server locator. -->
+    <PackageReference Include="System.Management" Version="10.0.12" />
+    <!-- Annotated layout image of a rendered page (Preview/HmiLayoutOverlay, Windows only). -->
+    <PackageReference Include="System.Drawing.Common" Version="10.0.13" />
+  </ItemGroup>
+
+</Project>

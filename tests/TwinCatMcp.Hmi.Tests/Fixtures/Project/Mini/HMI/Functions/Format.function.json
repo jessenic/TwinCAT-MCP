@@ -1,0 +1,6 @@
+{
+  "function": { "name": "Format", "namespace": "TcHmi.Functions.HMI", "returnValue": { "type": "tchmi:general#/definitions/String" }, "arguments": [] },
+  "apiVersion": 1,
+  "version": { "full": "1.0.0.0", "major": 1, "minor": 0, "revision": 0, "build": 0 },
+  "dependencyFiles": [ { "name": "Format.js", "type": "JavaScript", "description": "" } ]
+}

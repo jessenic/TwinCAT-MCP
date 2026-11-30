@@ -1,0 +1,15 @@
+<!-- A hand-made page with every syntax variant the tokenizer has to keep. -->
+<div id="Syntax" data-tchmi-type="TcHmi.Controls.System.TcHmiContent" data-tchmi-width="1024" data-tchmi-height="600">
+<div id='Quoted' data-tchmi-type='TcHmi.Controls.Beckhoff.TcHmiTextblock' data-tchmi-text='He said "hi"' data-tchmi-left=10 data-tchmi-top = "20" hidden>
+</div>
+<div id="Entities" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiTextblock" data-tchmi-text="&quot;A&quot; &amp; B &lt; C &#233;" data-tchmi-is-enabled="%f%%s%PLC1.X%/s% &gt; 5 &amp;&amp; %i%Mode%/i% == 1%/f%"></div>
+<div id="Expression" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiCombobox" data-tchmi-src-data="%f%%s%PLC1.List%/s%.filter(function(a){return a.length>0})%/f%" data-tchmi-left="1.5" data-tchmi-left-unit="%" data-tchmi-width="50" data-tchmi-width-unit="%"></div>
+<div class="plain">
+  text &amp; more
+  <div id="Inner" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiImage" data-tchmi-src="Images/a.png"/>
+  <br>
+  <script type="text/javascript">if (a < b) { console.log("</div>"); }</script>
+</div>
+<div id="LateScript" data-tchmi-type="TcHmi.Controls.Beckhoff.TcHmiRectangle"><script type="application/json" data-tchmi-target-attribute="data-tchmi-fill-color">{ "color": "red" }</script></div>
+<!-- a comment with <div id="NotAControl"> inside -->
+</div>

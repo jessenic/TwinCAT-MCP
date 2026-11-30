@@ -31,6 +31,12 @@ A few examples of the kind of thing an agent can do once connected, one per scop
   `get_ethercat_status` reads slave states, link state and identity from the EtherCAT
   master over ADS; `list_axes` / `get_axis_state` read NC axis state from the PLC's
   `AXIS_REF` instances. All read-only.
+- **TwinCAT HMI (TE2000)**: "Add a motor page with a start button and check how it looks" —
+  the HMI tools read and validate the project, look up controls for its package versions,
+  create and edit views, contents, user controls and TypeScript functions through the
+  attached XAE (or on files, or on a scratch copy), and render pages in a guarded headless
+  browser that blocks every write to the PLC. See
+  [TwinCAT HMI (TE2000)](docs/AUTOMATION.md#twincat-hmi-te2000).
 - **Docs**: "What are MC_MoveAbsolute's inputs?" or "Technical data for EL3004?" —
   `search_beckhoff_docs` finds the Beckhoff Infosys page and `get_beckhoff_doc_page`
   returns it as text. For software sections (PLC libraries, TwinCAT functions, NC errors)
@@ -67,7 +73,7 @@ session default `amsNetId`/`port` (audit-logged, reconnects immediately) and
 
 The Automation scope can attach to an interactive **32-bit TcXAEShell**
 (`TcXaeShell.DTE.15.0`) or **64-bit TcXAEShell** (`TcXaeShell.DTE.17.0`),
-using the Windows Running Object Table, as IOImporter does. Cross-bitness DTE
+using the Windows Running Object Table, the same way other COM automation clients attach to a running XAE. Cross-bitness DTE
 attachment can work, but PLC declaration/implementation access also needs the
 Beckhoff COM interfaces and type libraries registered for the MCP process.
 For legacy 32-bit XAE installations with only 32-bit PLC interface registration,

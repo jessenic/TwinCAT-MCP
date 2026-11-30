@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-made fixture: the shape of a TE2000 14.x .hmiproj with only the parts the project model reads. -->
+<Project ToolsVersion="15.0" DefaultTargets="Clean;Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <TcHmiCreatorVersion>[1.12,]</TcHmiCreatorVersion>
+    <HmiTitle>Mini HMI</HmiTitle>
+    <HmiCommunicationServerPort>3999</HmiCommunicationServerPort>
+    <HmiDefaultLanguage>de-DE</HmiDefaultLanguage>
+    <Name>TcHmiProject1</Name>
+    <HmiCommunicationServerAuthPort>13999</HmiCommunicationServerAuthPort>
+    <HmiInitial>1.12.742.5</HmiInitial>
+    <HmiRecent>14.19.60.1</HmiRecent>
+    <HmiTmcFiles>[
+  {
+    "FileName": "Mini\\PLC1\\PLC1.tmc",
+    "RootNamespace": "PLC1",
+    "IsFromSolution": false
+  }
+]</HmiTmcFiles>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|TwinCAT HMI' ">
+    <HmiTitle>Not this one</HmiTitle>
+  </PropertyGroup>
+  <ItemGroup>
+    <Folder Include="Pages\" />
+    <Folder Include="Controls" />
+    <Folder Include="Functions" />
+    <Folder Include="Scripts" />
+    <Folder Include="Properties" />
+    <Content Include="Desktop.view">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Pages\Main.content">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Pages\Unlisted.content">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Pages\Missing.content">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Controls\Motor.usercontrol">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Controls\Motor.usercontrol.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Controls\Motor.usercontrol</DependentUpon>
+    </Content>
+    <Content Include="Controls\Valve.usercontrol">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Controls\Valve.usercontrol.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Controls\Valve.usercontrol</DependentUpon>
+    </Content>
+    <Content Include="Functions\Format.function.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Functions\Format.ts</DependentUpon>
+    </Content>
+    <Content Include="Functions\Format.ts">
+      <DependentUpon>Functions\Format.ts</DependentUpon>
+    </Content>
+    <Content Include="Functions\Format.ts">
+      <SubType>Content</SubType>
+      <IncludeAs>JavascriptModule</IncludeAs>
+    </Content>
+    <Content Include="Functions\Stale.function.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Functions\Stale.ts</DependentUpon>
+    </Content>
+    <Content Include="Functions\Stale.ts">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Functions\Unregistered.function.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Functions\Unregistered.ts</DependentUpon>
+    </Content>
+    <Content Include="Functions\Unregistered.ts">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Scripts\Esm.ts">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Themes\Base\Base.theme">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Themes\Base\Style.css">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Localization\de-DE.localization">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Images\Logo.png">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Fonts\Roboto.woff">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Properties\tchmiconfig.json">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="packages.config">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="tsconfig.json">
+      <SubType>Content</SubType>
+    </Content>
+  </ItemGroup>
+</Project>

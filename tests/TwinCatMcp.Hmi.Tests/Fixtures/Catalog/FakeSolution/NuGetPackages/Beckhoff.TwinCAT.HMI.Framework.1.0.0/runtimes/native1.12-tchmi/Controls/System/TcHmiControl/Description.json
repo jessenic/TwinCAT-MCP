@@ -1,0 +1,24 @@
+{
+    "apiVersion": 1,
+    "name": "TcHmiControl",
+    "namespace": "TcHmi.Controls.System",
+    "displayName": "Control",
+    "visible": false,
+    "base": null,
+    "description": "Base class for all Controls.",
+    "properties": { "containerControl": false, "geometry": { "width": 0, "height": 0 } },
+    "attributes": [
+        { "name": "id", "propertyName": "id", "type": "tchmi:framework#/definitions/Id", "category": "Common", "readOnly": true, "bindable": false, "heritable": true },
+        { "name": "data-tchmi-trigger", "propertyName": "Trigger", "type": "tchmi:framework#/definitions/TriggerList", "category": "Common", "bindable": false, "heritable": true },
+        { "name": "data-tchmi-left", "propertyName": "Left", "type": "tchmi:framework#/definitions/MeasurementValue", "category": "Layout", "bindable": true, "heritable": true, "visible": true, "themeable": "None", "defaultValue": null, "defaultValueInternal": null },
+        { "name": "data-tchmi-top", "propertyName": "Top", "type": "tchmi:framework#/definitions/MeasurementValue", "category": "Layout", "bindable": true, "heritable": true },
+        { "name": "data-tchmi-width", "propertyName": "Width", "type": "tchmi:framework#/definitions/MeasurementValue", "category": "Layout", "bindable": true, "heritable": true },
+        { "name": "data-tchmi-height", "propertyName": "Height", "type": "tchmi:framework#/definitions/MeasurementValue", "category": "Layout", "bindable": true, "heritable": true },
+        { "name": "data-tchmi-background-color", "propertyName": "BackgroundColor", "type": "tchmi:framework#/definitions/Color", "category": "Colors", "bindable": true, "heritable": true, "themeable": "Standard", "defaultValue": null, "defaultValueInternal": null },
+        { "name": "data-tchmi-base-only", "propertyName": "BaseOnly", "type": "tchmi:general#/definitions/Boolean", "category": "Common", "heritable": false }
+    ],
+    "events": [
+        { "name": ".onPressed", "displayName": ".onPressed", "category": "Framework", "description": "Pressed.", "heritable": true },
+        { "name": ".onBaseOnly", "displayName": ".onBaseOnly", "category": "Framework", "heritable": false }
+    ]
+}

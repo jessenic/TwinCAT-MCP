@@ -40,9 +40,9 @@ public sealed class VisuDocumentTests : IDisposable
     private static readonly string Button = Element("ResetButton", "VisuFbElemButton", 2,
         Member(Id("m_StaticPosition.iX"), "<v n=\"Value\">592</v>") +
         Member(Id("m_StaticPosition.iWidth"), "<v n=\"Value\" t=\"Int16\">166</v>") +
-        Member(Id("m_StaticTexts.pstText"), "<v n=\"Value\">\"Kuittaa stepperi\"</v>") +
+        Member(Id("m_StaticTexts.pstText"), "<v n=\"Value\">\"Reset stepper\"</v>") +
         Member(Id("_pstTextId"), "<v n=\"Value\">\"22\"</v>") +
-        Member(Id("pVariable"), "<v n=\"Value\">\"Paneeli.bReset\"</v>") +
+        Member(Id("pVariable"), "<v n=\"Value\">\"GVL_IO.bReset\"</v>") +
         Member(Id("m_bShowFrame"), "<v n=\"Value\">true</v>") +
         Member("2341735680L", "<l n=\"Value\" t=\"ArrayList\" cet=\"NamedStyleColor\">\r\n" +
             "                        <o>\r\n" +
@@ -54,7 +54,7 @@ public sealed class VisuDocumentTests : IDisposable
 
     private static readonly string Group = Element("Group1", "VisuFbElemGroup", 3,
         Member(Id("m_StaticPosition.iX"), "<v n=\"Value\">10</v>"),
-        children: Element("InnerLabel", "VisuFbLabel", 4, Member(Id("m_StaticTexts.pstText"), "<v n=\"Value\">\"Nopeus\"</v>")));
+        children: Element("InnerLabel", "VisuFbLabel", 4, Member(Id("m_StaticTexts.pstText"), "<v n=\"Value\">\"Speed\"</v>")));
 
     private static readonly string Visu =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" +
@@ -102,7 +102,7 @@ public sealed class VisuDocumentTests : IDisposable
 
         var button = doc.FindElement("resetbutton");
         Assert.Equal("VisuFbElemButton", button.TypeName);
-        Assert.Equal("Kuittaa stepperi", button.FindProperty("Text").Value);
+        Assert.Equal("Reset stepper", button.FindProperty("Text").Value);
         Assert.Equal("592", button.FindProperty("X").Value);
         Assert.Equal("4278190080", button.FindProperty("#438423234").Value);
         Assert.Equal("#FFFF0000 (Element-Alarm-Frame-Color)", button.FindProperty("2341735680").Value);
@@ -130,23 +130,23 @@ public sealed class VisuDocumentTests : IDisposable
         var path = Write();
         var doc = VisuDocument.Load(path);
         var button = doc.FindElement("ResetButton");
-        button.FindProperty("Text").SetValue("Kuittaa \"stepperi\"");
+        button.FindProperty("Text").SetValue("Reset \"stepper\"");
         button.FindProperty("X").SetValue("600");
         button.FindProperty("Width").SetValue("170");
         button.FindProperty("#438423234").SetValue("0xFF00FF00");
         button.FindProperty("ShowFrame").SetValue("False");
-        doc.FindElement("InnerLabel").FindProperty("Text").SetValue("Nopeus [m/s]");
+        doc.FindElement("InnerLabel").FindProperty("Text").SetValue("Speed [m/s]");
         doc.Save(path);
 
         var expected = Visu
-            .Replace("\"Kuittaa stepperi\"", "\"Kuittaa \"\"stepperi\"\"\"")
+            .Replace("\"Reset stepper\"", "\"Reset \"\"stepper\"\"\"")
             .Replace(">592<", ">600<")
             .Replace(">166<", ">170<")
             .Replace("4278190080U", "4278255360U")
             .Replace(">true<", ">false<")
-            .Replace("\"Nopeus\"", "\"Nopeus [m/s]\"");
+            .Replace("\"Speed\"", "\"Speed [m/s]\"");
         Assert.Equal(new UTF8Encoding(true).GetPreamble().Concat(Encoding.UTF8.GetBytes(expected)), File.ReadAllBytes(path));
-        Assert.Equal("Kuittaa \"stepperi\"", VisuDocument.Load(path).FindElement("ResetButton").FindProperty("Text").Value);
+        Assert.Equal("Reset \"stepper\"", VisuDocument.Load(path).FindElement("ResetButton").FindProperty("Text").Value);
     }
 
     [Theory]

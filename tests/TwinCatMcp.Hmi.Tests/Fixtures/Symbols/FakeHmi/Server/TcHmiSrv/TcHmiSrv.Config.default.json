@@ -1,0 +1,94 @@
+{
+    "ALLOWED_ORIGINS": [ "SYMBOLS" ],
+    "CERTIFICATE": "-----BEGIN CERTIFICATE-----\nFAKE-SECRET-CERTIFICATE-0000\n-----END CERTIFICATE-----",
+    "CONFIGURATIONS": {
+        "nested": {
+            "SYMBOLS": {
+                "FAKE-SECRET-NESTED-SYMBOL": { "DOMAIN": "ADS", "MAPPING": "PLC1::FAKE-SECRET-NESTED" }
+            }
+        }
+    },
+    "KEY": "-----BEGIN PRIVATE KEY-----\nFAKE-SECRET-PRIVATE-KEY-1111\n-----END PRIVATE KEY-----",
+    "KEYPASSWORD": "FAKE-SECRET-KEYPASSWORD-2222",
+    "SELFSIGNEDROOTCA": "FAKE-SECRET-ROOTCA-3333",
+    "SELFSIGNEDROOTCAKEY": "FAKE-SECRET-ROOTCAKEY-4444",
+    // The real file has no comments; the reader tolerates them anyway.
+    "SYMBOLS": {
+        "ADS.ListSymbols": {
+            "ACCESS": 3,
+            "DOMAIN": "ADS",
+            "DYNAMIC": false,
+            "HIDDEN": true,
+            "MAPPING": "ListSymbols",
+            "SCHEMA": { "function": true },
+            "USEMAPPING": true
+        },
+        "ListSymbols": {
+            "ACCESS": 3,
+            "DOMAIN": "TcHmiSrv",
+            "HIDDEN": true,
+            "MAPPING": "ListSymbols",
+            "SCHEMA": { "function": true, "writeValue": { "description": "FAKE-SECRET-SCHEMA-DESCRIPTION-5555" } },
+            "USEMAPPING": true
+        },
+        "PLC1.MAIN.bStart": {
+            "ACCESS": 3,
+            "CUSTOMERDATA": "FAKE-SECRET-CUSTOMERDATA-6666",
+            "DOMAIN": "ADS",
+            "DYNAMIC": true,
+            "HIDDEN": false,
+            "MAPPING": "PLC1::MAIN::bStart",
+            "OPTIONS": { "comment": "FAKE-SECRET-OPTIONS-7777" },
+            "SCHEMA": { "$ref": "tchmi:general#/definitions/BOOL" },
+            "SUBSYMBOL_MAPPING": "",
+            "USEMAPPING": true
+        },
+        "PLC1.Recipe1.Value": {
+            "ACCESS": 1,
+            "DOMAIN": "ADS",
+            "DYNAMIC": true,
+            "MAPPING": "PLC1::GVL::aRecipes[1]::stInner::rValue",
+            "SCHEMA": {
+                "allOf": [
+                    { "$ref": "tchmi:general#/definitions/REAL" },
+                    { "comment": "Recipe 1 value\r\n from the PLC" }
+                ]
+            },
+            "USEMAPPING": true
+        },
+        "PLC1.GVL.stOuter": {
+            "ACCESS": 3,
+            "DOMAIN": "ADS",
+            "MAPPING": "PLC1::GVL::stOuter",
+            "SCHEMA": { "$ref": "tchmi:server#/definitions/ADS-PLC1.ST_Outer" },
+            "USEMAPPING": true
+        },
+        "PLC1.Stale": {
+            "ACCESS": 3,
+            "DOMAIN": "ADS",
+            "MAPPING": "PLC1::GVL::nRemovedLongAgo",
+            "SCHEMA": { "$ref": "tchmi:general#/definitions/INT" },
+            "USEMAPPING": true
+        },
+        "PLC1.GVL.stOuter.aTable.0": {
+            "ACCESS": 3,
+            "DOMAIN": "ADS",
+            "MAPPING": "PLC1::GVL::stOuter::aTable[0]",
+            "SCHEMA": { "$ref": "tchmi:server#/definitions/PLC1.ST_Inner" },
+            "USEMAPPING": true
+        },
+        "PLC1.MAIN.fbMotor.eMode": {
+            "ACCESS": 3,
+            "DOMAIN": "ADS",
+            "MAPPING": "PLC1::MAIN::bStart",
+            "SCHEMA": { "$ref": "tchmi:general#/definitions/BOOL" },
+            "USEMAPPING": true
+        }
+    },
+    "USERGROUPUSERS": {
+        "__SystemAdministrators": {
+            "Administrator": { "PASSWORD": "FAKE-SECRET-PASSWORDHASH-8888", "SALT": "FAKE-SECRET-SALT-9999" }
+        }
+    },
+    "VIRTUALDIRECTORIES": { "/Beckhoff.TwinCAT.HMI.Framework": "FAKE-SECRET-PATH-AAAA" },
+}

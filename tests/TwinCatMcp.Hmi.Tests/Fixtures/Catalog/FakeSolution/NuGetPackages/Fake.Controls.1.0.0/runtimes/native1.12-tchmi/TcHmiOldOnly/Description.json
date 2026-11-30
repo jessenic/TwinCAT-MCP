@@ -1,0 +1,1 @@
+{ "name": "TcHmiOldOnly", "namespace": "Fake.Controls", "base": "TcHmi.Controls.System.TcHmiControl", "attributes": [] }

@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\TwinCatMcp.Safety\TwinCatMcp.Safety.csproj" />
     <ProjectReference Include="..\TwinCatMcp.Source\TwinCatMcp.Source.csproj" />
+    <ProjectReference Include="..\TwinCatMcp.Hmi\TwinCatMcp.Hmi.csproj" />
   </ItemGroup>
 
   <ItemGroup>

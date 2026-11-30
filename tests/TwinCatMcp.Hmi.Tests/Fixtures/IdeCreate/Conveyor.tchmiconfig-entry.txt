@@ -1,0 +1,6 @@
+    {
+      "url": "Conveyor.view",
+      "preload": false,
+      "keepAlive": false,
+      "preloadBindings": false
+    }

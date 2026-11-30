@@ -1,0 +1,47 @@
+{
+  "$schema": "../../Packages/Beckhoff.TwinCAT.HMI.Framework.14.4.5/runtimes/native1.12-tchmi/Schema/ProjectConfig.Schema.json",
+  "startupView": "Desktop.view",
+  "loginPage": "",
+  "activeTheme": "Base",
+  "themes": {
+    "Base": {
+      "resources": [
+        { "name": "Themes/Base/Base.theme", "description": "", "type": "ThemedValues" },
+        { "name": "Themes/Base/Style.css", "description": "", "type": "Stylesheet" }
+      ]
+    }
+  },
+  "dependencyFiles": [
+    { "name": "Fonts/Fonts.css", "description": "", "type": "Stylesheet" },
+    { "name": "Functions/Format.js", "description": "", "type": "JavaScript" },
+    { "name": "/Beckhoff.TwinCAT.HMI.Controls/Lib/x.js", "description": "", "type": "JavaScript" }
+  ],
+  "userControls": [
+    { "url": "Controls/Motor.usercontrol" }
+  ],
+  "content": [
+    { "url": "Pages/Main.content", "preload": false, "keepAlive": false }
+  ],
+  "views": [
+    { "url": "Desktop.view", "preload": false, "keepAlive": false }
+  ],
+  "userFunctions": [
+    { "url": "Functions/Format.js" },
+    { "url": "Functions/Stale.js" },
+    { "url": "Functions/Deleted.js" }
+  ],
+  "symbols": {
+    "internal": {
+      "SelectedMotorId": { "value": 0, "type": "tchmi:general#/definitions/INT32", "persist": true, "readonly": false },
+      "SelectedMotor": { "value": { "Motor": { "Speed": 12.5, "Name": "Démarrer" } }, "type": "tchmi:server#/definitions/PLC1.ST_Motor", "persist": true, "readonly": false },
+      "DefaultPassword": { "value": "FAKE-SECRET-internal-password", "type": "tchmi:general#/definitions/String", "persist": false, "readonly": true }
+    }
+  },
+  "languages": {
+    "de-DE": "Localization/de-DE.localization",
+    "en-US": "Localization/en-US.localization"
+  },
+  "creatorSettings": {
+    "viewport": { "defaultWidth": 1366, "defaultHeight": 768 }
+  }
+}

@@ -18,4 +18,7 @@ public sealed class AutomationOptions
 
     /// <summary>How long to wait for a build to finish before giving up, in seconds.</summary>
     public int BuildTimeoutSeconds { get; set; } = 600;
+
+    /// <summary>How long open_xae_project waits for Solution.Open before returning a timeout error (the open keeps running).</summary>
+    public int OpenTimeoutSeconds { get; set; } = 300;
 }

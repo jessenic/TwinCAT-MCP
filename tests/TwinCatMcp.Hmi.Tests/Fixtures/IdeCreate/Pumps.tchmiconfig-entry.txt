@@ -1,0 +1,7 @@
+    {
+      "url": "Machines/Pumps.content",
+      "preload": false,
+      "keepAlive": false,
+      "loadSync": false,
+      "preloadBindings": false
+    }

@@ -20,6 +20,7 @@ TcAutomation is not added as a dependency or vendored into this repository.
 | PLC projects and libraries | `add_plc_project`, `add_plc_library`, `add_plc_placeholder`, `remove_plc_reference`, `set_plc_library_parameter` |
 | PLC sources and tasks | `import_plc_source_files`, `add_plc_task`, `check_plc_objects`, `set_plc_boot_project` |
 | Visualizations | `list_visualizations`, `read_visualization`, `render_visualization`, `set_visualization_properties` |
+| TwinCAT HMI (TE2000) | 28 tools: read and catalog, previews, pages, user controls and scripts, lifecycle, scratch copies; see [TwinCAT HMI (TE2000)](#twincat-hmi-te2000) |
 
 The existing source editing, PLC object CRUD/PLCopen import/export, build/clean,
 save, configuration activation and restart tools remain available.
@@ -113,6 +114,348 @@ display. The PNG, the annotated PNG and a layout JSON stay in `outputDirectory`.
 Checked against XAE editor screenshots of two pages and rendered without error for all
 185 visualizations in the project repositories (about 70 ms each).
 
+### TwinCAT HMI (TE2000)
+
+28 tools read, preview, author, build and copy TwinCAT HMI projects. The design is in
+[TE2000_HMI_PLAN.md](TE2000_HMI_PLAN.md), the TE2000 behaviour they rely on (DISPIDs, file ownership, dialogs) in
+[HMI.md](HMI.md), and the safety rules in [SAFETY.md](SAFETY.md#twincat-hmi-te2000). Every tool takes `project`: a
+`.sln`, `.hmiproj` or folder path, the HMI project name, or `scratch:<id>` for a scratch copy. Without it the solution
+attached in XAE is used, else the server's project folder. Paths inside a project are project-relative
+(`Pages/Motors.content`); `\` and `/` both work.
+
+#### Modes
+
+The mode is resolved on every call and reported as `Mode` in every result.
+
+| Mode | When | Reads and previews | Writes |
+|---|---|---|---|
+| `Ide` | The attached XAE has the solution open | Yes; previews use that XAE's own engineering server | Registries through TE2000 calls, page and script files through the disk write protocol |
+| `IdeShared` (reported as `Ide`) | As `Ide`, but another XAE's engineering server also serves the folder | Yes | Refused: a disk write would raise the other XAE's reload prompt, which nobody watches. The refusal names that XAE's process |
+| `IdeElsewhere` | Another XAE has the project (its engineering server serves the folder) | Yes | Refused: `attach_xae_shell` to that XAE (the refusal names its process), then retry |
+| `Files` | No XAE and no engineering server has the project | Yes; previews need a server, so only on a scratch copy | Only with `ideMode:'files'`: the MCP writes pages, scripts and the registries itself, byte for byte as TE2000 writes them |
+| scratch | `project='scratch:<id>'` | Yes | Files mode against the copy, without `ideMode`; Ide mode when the copy's `.scratch.sln` is open in the attached XAE |
+
+- **No silent IDE launch.** When nothing has the project open, the write tools refuse and offer `attach_xae_shell`,
+  `open_xae_project` (starts an engineering server that connects to the PLC: ask the user first) or
+  `ideMode:'files'` (ask the user first on a real project; a scratch copy needs no question).
+- **Files mode is never chosen on its own.** It is refused while the attached XAE has the project (use Ide mode),
+  while another XAE has it, while any live engineering server serves its folder (the result names the server and its
+  owner process) and while an XAE window title names the solution (an IDE can hold a project without a server). The
+  scratch server this MCP started for a copy is the only exception. A title only names the solution file, so another
+  open solution with the same file name blocks Files mode too.
+- **Need TE2000** (refused in Files mode with that reason): `build_hmi_project`, `manage_hmi_packages`
+  `add`/`update`/`remove`, `map_hmi_symbol`, and `set_hmi_project_config` `locale` (TE2000 keeps it outside
+  `tchmiconfig.json`).
+
+#### Tools
+
+"Dry run" is the default of `dryRun`; every write tool takes it. "No XAE" says whether the tool works when no XAE has
+the project: read tools as they are, write tools with `ideMode:'files'` or on a `scratch:<id>` project, previews only
+against a scratch copy's server.
+
+| Tool | Group | Dry run | No XAE | What it does |
+|---|---|---|---|---|
+| `get_hmi_project` | Read | read-only | yes | Orientation: where the project is, `Mode`, the engineering server and a preview URL, settings, packages, script style (tsconfig `module`: namespace scripts for `none`, ES modules otherwise), registry counts, ADS runtimes, and the house conventions (folders, common control types and sizes, fonts) |
+| `list_hmi_items` | Read | read-only | yes | Project items with their `.hmiproj` and `tchmiconfig.json` registration; filter by `kind`, `folder` |
+| `read_hmi_page` | Read | read-only | yes | A page as an `outline` (one line per control: id, type, position and size, attributes that differ from the catalog default, bindings, events and their actions), the full `model`, or the `source`, with the file's `Sha256`; `source` also reads scripts, stylesheets, themes, localizations and `.usercontrol.json`/`.function.json` (the `expectedHash` of `write_hmi_file` and `set_hmi_usercontrol_parameters`) |
+| `find_hmi_references` | Read | read-only | yes | Where a page, user control, control id, symbol, parameter or function is used |
+| `validate_hmi_project` | Read | read-only | yes | Static checks (codes below); usable as a CI gate |
+| `list_hmi_control_types` | Catalog | read-only | yes | Control types of the project's own package versions, plus its user controls |
+| `describe_hmi_control_type` | Catalog | read-only | yes | One type's attributes (markup name `data-tchmi-…`, type, default, whether it must be a JSON script block), events and base chain; or a `tchmi:` type ref |
+| `list_hmi_functions` | Catalog | read-only | yes | Trigger and `%f%` functions (framework, packages, project) with their signatures |
+| `list_hmi_symbols` | Catalog | read-only | yes | Symbols mapped in the HMI server and PLC variables from the project's TMC files not mapped yet; `source=live` asks the running engineering server (loopback, read-only commands) |
+| `screenshot_hmi_page` | Preview | read-only | scratch | Renders a view, content or user control in a guarded headless Edge and returns the PNG, numbered like `render_visualization`, with layout findings, console errors, failed requests and `BlockedWrites` |
+| `inspect_hmi_preview` | Preview | read-only | scratch | Fixed read-only queries on a rendered page: control properties through their getters (names checked against the type), computed styles, rendered controls, console, network and guard records. No free JavaScript |
+| `get_hmi_preview_url` | Preview | read-only | scratch | The `engineering.html?TargetPartial=<page>` URL for a normal browser, which is **unguarded**; lists triggers that may write when the page loads |
+| `create_hmi_item` | Pages | no | yes | Creates a view, content or user control from TE2000's own item template, registered; then `width`/`height`, `copyFrom` (another page's controls with fresh ids) and `ops`. Refuses an existing file, dependent or project item. Verifies file, `.hmiproj`, `tchmiconfig.json` and HTTP 200; returns `PreviewUrl` |
+| `edit_hmi_page` | Pages | no | yes | The design tool: a batch of `add`, `add_usercontrol`, `set`, `move`, `resize`, `remove`, `rename`, `duplicate`, `set_trigger`, `replace_markup`, all or nothing, as span edits. `preview=true` renders the page afterwards |
+| `write_hmi_file` | Pages | no | yes | Replaces the whole text of an existing page, script, stylesheet, theme, localization, `.usercontrol.json` or `.function.json`; `expectedHash` required. Never a registry, in any mode |
+| `set_hmi_project_config` | Pages | no | yes (no `locale`) | Startup view, theme, locale, login page: Ide through `ChangeStartupView`/`ChangeTheme`/`ChangeLocale`/`ChangeLoginPage`, Files as an in-place edit of `tchmiconfig.json`. Each target must exist |
+| `set_hmi_usercontrol_parameters` | User controls | no | yes | Adds, changes or removes parameters in a `.usercontrol.json` as TE2000's editor writes them; reports and optionally fixes hosts (`updateHosts`) |
+| `create_hmi_function` | Scripts | no | yes | A function (script plus `.function.json`) or code-behind in TypeScript, in the style the project compiles; registered, compiled and served |
+| `compile_hmi_scripts` | Scripts | no (`noEmit` type-checks only) | without an XAE | Runs the project's own tsc and returns diagnostics, emitted files and lints |
+| `delete_hmi_item` | Lifecycle | **yes** (+ `confirm`) | yes | Deletes a view, content, user control, function, other file or folder after a reference scan and an hmi-trash backup |
+| `rename_hmi_item` | Lifecycle | **yes** (+ `confirm`) | yes | Renames or moves an item and rewrites the references it can |
+| `build_hmi_project` | Lifecycle | no | no | TE2000 build; returns what it added to the Error List and the "TwinCAT HMI" output. Never publishes |
+| `manage_hmi_packages` | Lifecycle | **yes** | `list` only | `list` (any mode), `add`, `update`, `remove` through TE2000; `restore` explains and points to `restore_hmi_packages` |
+| `map_hmi_symbol` | Lifecycle | **yes** | no | Maps a PLC symbol into the HMI server; nothing is written to the PLC |
+| `start_hmi_scratch_server` | Scratch | n/a | n/a | Makes a scratch copy (ADS read-only, PLC off by default) and starts a private server on it |
+| `stop_hmi_scratch_server` | Scratch | n/a | n/a | Stops that server and deletes the copy (keeps it while it has unapplied changes) |
+| `apply_hmi_scratch_changes` | Scratch | **yes** | yes | Brings the copy's changes back to the original through the original's own mode |
+| `restore_hmi_packages` | Scratch | **yes** | yes | Restores the pinned packages with an existing `nuget.exe` from local folders, no IDE |
+
+#### Result shape
+
+The write tools return one shape (fields that do not apply are left out):
+
+- `Applied` (the change is on disk / in the IDE), `DryRun`, `Mode`, `Project`, `Reason` (why nothing or only part was
+  done).
+- `Files`: each file touched, or that would be touched: `Path`, `Action` (a short phrase: `create`/`modify` in a dry
+  run, `created`/`modified`/`unchanged` when applied, `delete`, `renamed to …`, `compiled`, `ide-updated` or
+  `files-updated` for a registry the IDE or Files mode wrote), `Sha256Before`, `Sha256After` and a unified `Diff`.
+  `Sha256` is the page's new hash, the `expectedHash` of the next edit.
+- `Registry`: what the `.hmiproj` and `tchmiconfig.json` say about the item afterwards (read back from disk).
+- `IdeErrors`: new Error List entries and "TwinCAT HMI" output lines since the call started (Ide mode).
+- `Warnings`, `Notes`, `Changes` (one line per operation).
+- `Conflict` with `CurrentHash`: the file is not the version the caller read; nothing was written.
+- `Blocked`: XAE shows a modal dialog (title, text, buttons). The tool never answers it; the user does, then the call
+  is retried.
+- `MayHaveApplied`: the IDE call started and failed or was blocked part way; read the project before retrying.
+- Tool specific: `PreviewUrl` and `Preview` (with `preview=true`), `Compile` and `Hosts` (scripts and user controls),
+  `HostsNotUpdated`, `References`, `Backup`, `NewErrors`/`NewWarnings` (build), `PendingChanges`/`Skipped` (scratch).
+
+Read tools return their data with `Mode`; preview tools return a JSON text block and the PNG as an image block.
+
+#### Write protocols
+
+**Page and file write** (`HmiWriteCoordinator`, every mode, every tool that writes a page, script, stylesheet, theme,
+localization or dependent JSON):
+
+1. One writer per project at a time (one lock per folder, whatever its spelling: junction, subst drive, UNC share,
+   short name).
+2. The file's SHA-256 must equal `expectedHash`, else `Conflict` (nothing written).
+3. The operations are planned and validated on that text first: an edit its own operations or validation refuse never
+   touches the designer tab. A file that is not valid UTF-8 (and has no BOM) is never written.
+4. Ide mode: the file's designer tab is saved (when it has unsaved changes) and closed, and the file is **read and
+   hashed again**; for a `.usercontrol.json` the user control's own tab is saved and closed first. When saving changed
+   the file, the result is `Conflict` with `CurrentHash`: the designer's text stays and the agent re-reads and redoes
+   the edit. A dirty tab is never overwritten, and a file is never written under an open tab. Tabs are matched in any
+   spelling of the path.
+5. The operations run on that fresh text and the result is validated (`validate='error'`, the default, refuses an
+   edit that adds validation errors; `'warn'` reports them).
+6. Atomic write (temp file in the same folder, then rename) keeping encoding, byte order mark and line endings (the
+   file's more common one; `write_hmi_file` keeps the sent breaks in a file that mixes CRLF and LF), then read back and
+   hashed. Once written, the write is reported even if the call is cancelled.
+7. The tab is reopened when it was open (`reopen=true`), and the write is audited (`EditSource hmi:<path>`).
+
+`edit_hmi_page` writes only the named controls and attributes, in the designer's format. Attribute names are property
+names, kebab or `data-tchmi-…`, checked against the catalog with their value types; objects and arrays become JSON
+script blocks. New controls get ids in the project's style. A new trigger on a control's own event uses the designer's
+owner form (`%ctx%owner::Id|EventRegistrationMode=Resolve%/ctx%.onPressed`); untouched events keep their exact text.
+Controls are never placed inside a user control host. `add_usercontrol` places a `TcHmiUserControlHost` exactly as
+the designer does (`data-tchmi-target-user-control` plus one attribute per parameter, sorted with the rest): names
+matched by property, markup or display name and type-checked, unknown names refused with the closest ones, required
+parameters (`requiredOnCompile`) enforced, defaults written; the size defaults to what other instances of that user
+control use, else its own size.
+
+**Create in Ide mode.** Check that neither the file, a dependent nor a project item exists (adding over one raises
+TE2000's overwrite prompt), add missing folders (`AddFolder`), call `AddView`/`AddContent`/`AddUserControl` under the
+dialog watch, write the requested markup through the page protocol, save the DTE project, then verify disk,
+`.hmiproj`, `tchmiconfig.json` and HTTP 200. Functions and code-behind are staged in
+`%LOCALAPPDATA%\TwinCatMcp\hmi-stage\<guid>` and added with `AddExistingItem_2`, so the IDE registers them
+(`userFunctions`, `dependencyFiles`, tsconfig `files`, `.hmiproj`); in an ES module project the `.ts` item's
+`IncludeAs` is set to JavascriptModule first, as TE2000's wizard does. tsconfig is never written in Ide mode.
+
+**Delete and rename in Ide mode.** Plan (files, references, the registry entries the IDE drops), refuse what must not
+go, close every affected tab (a dirty tab is saved first), back the files up to
+`%LOCALAPPDATA%\TwinCatMcp\hmi-trash\<time>_<project>_<operation>\` with a `manifest.json`, then `DeleteChild`
+(permanent), `ITcHmiItem.Name` (rename in place) or staged copies + `AddExistingItem_2` + `DeleteChild` (moves and
+function renames). The registry resync is forced with `ChangeStartupView(<current startup view>)`, the project
+saved and disk, `.hmiproj` and `tchmiconfig.json` checked; an entry still listed is `STALE_REGISTRY_ENTRY`.
+
+**Files mode.** The same page protocol, with no tab to close. Registries are span edits that reproduce what the IDE
+writes (verified byte for byte, see [HMI.md](HMI.md#registries-what-the-ide-writes)): in the `.hmiproj` a
+`Content` item with `<SubType>Content</SubType>` (a `.usercontrol.json` or `.function.json` also with
+`<DependentUpon>`), an ES module `.ts` with `<IncludeAs>JavascriptModule</IncludeAs>`, and a `<Folder Include="X\" />`
+per new folder, inserted where MSBuild's `AddItem` puts them; in `tchmiconfig.json` the `views`, `content`,
+`userControls` or `userFunctions` entry in url order and a `dependencyFiles` entry appended; a `.ts` appended to `files`
+in `tsconfig.json` and `tsconfig.tpl.json`. `tchmi.project.Schema.json` is not written. One call is one transaction: a
+failed write puts every file back. Deleted and moved-away files go to the Windows Recycle Bin (SHFileOperation, no UI)
+after the hmi-trash backup; the registries are written first, and when the files cannot be recycled they are put back.
+
+**Never written, in any mode:** `Server/**`, `engineering.html`, `liveview_*.html`, `bin`, `obj`, `Packages`,
+`node_modules`, `.engineering_servers`, `.vs`, `.git`, `backup_*`, `packages.config` (only `nuget.exe` and the IDE change
+it), `tchmipublish.config.json`, `tchmi.framework.Schema.json`. In Ide mode also `tchmiconfig.json`,
+`tsconfig*.json`, the `.hmiproj` and `tchmi.project.Schema.json`: they change only through IDE calls. Paths must stay
+inside the project folder (no `..`, drives, streams, 8.3 short names of existing entries or links leading out). The
+server configuration is read only through an allow-list (ADS runtimes, extensions, virtual directories, mapped symbol
+names); keys, certificates, passwords and salts are never returned.
+
+#### Reading and checking
+
+- `validate_hmi_project` reports unknown types and attributes, complex values written inline, duplicate ids, missing
+  or unregistered user controls (`UNREGISTERED_USERCONTROL`), `UNKNOWN_PARAMETER` (a host attribute that is not a
+  parameter, with the closest names; `%pp%` names a user control does not declare), `REQUIRED_PARAMETER_MISSING`,
+  unmapped symbols, unknown functions, and project consistency: unregistered or missing files, stale `tchmiconfig`
+  entries (`STALE_REGISTRY_ENTRY`), `TS_NOT_COMPILED`, orphan scripts, `ESM_IN_MODULE_NONE`, `INVALID_FUNCTION_JSON`
+  (the framework drops the function), `FUNCTION_DEPENDENCY_TYPE` (also when `tchmiconfig.json` registers the script
+  with another type than its `.function.json`), `FUNCTION_NAMESPACE_MISMATCH` and `UNREGISTERED_FUNCTION`.
+- The catalog reads the control descriptions of the project's own package versions (restored under `Packages`),
+  merged along the `base` chain, plus the project's user controls with their parameters.
+
+#### Previews
+
+- **Designer look** (default in Ide mode): `engineering.html?TargetPartial=<page>` from the project's engineering
+  server, as in the XAE designer: layout and styles, no live values, no triggers. It needs the project open in an XAE
+  and an `engineering.html` (written the first time a page is opened in the designer). An unchanged page is reused
+  (about 0.25 s); a reload takes 2–3 s (`reload=true` forces one).
+- **Runtime look** (`look='runtime'`, default and only on a scratch copy): a page generated into the copy
+  (`mcp-preview-*.html`) from `Properties\Default.tpl` and the framework includes of `engineering.html`; a fixed
+  script loads the page with `TcHmi.View.load` (a content in a region and a user control in a host of a generated
+  view). Triggers and bindings run, under the same write guard. On a standalone scratch server the designer look also
+  goes through a generated page; on a scratch copy opened in an XAE it uses `engineering.html` as in Ide mode.
+- **Findings**: `TEXT_OVERFLOW`, `OVERLAP`, `OUTSIDE_PARENT`, `OUTSIDE_VIEWPORT`, `ZERO_SIZE`, `SMALL_TOUCH_TARGET`,
+  `HIDDEN_BY_CLIP`, console errors, failed requests and `BlockedWrites`.
+- **Guard**: no input events, loopback hosts only, and a write guard that passes only reads (see
+  [SAFETY.md](SAFETY.md#twincat-hmi-te2000)). Edge (or Chrome) runs with its own profile under
+  `%LOCALAPPDATA%\TwinCatMcp\hmi-edge` and closes after 10 idle minutes; `Hmi:PreviewBrowser` names another executable.
+- **New scripts**: the designer look loads project scripts through static `<script src>` tags that the designer writes
+  into `engineering.html` when it opens a page, so a script added later is not called by previews until then (a `%f%`
+  binding stays empty, the console says the function "is not registered"). `create_hmi_function` and
+  `compile_hmi_scripts` say so in `Notes`; with `refreshDesigner=true` they open the smallest `.content` page that is not
+  open and was not written in the last 10 minutes (never a user control or a page just created or edited), audited as
+  `HmiOpenDocument`, and leave it open (closing it while the designer still loads raises a modal message).
+
+#### User controls and scripts
+
+- **`set_hmi_usercontrol_parameters`**: `upsert` entries are `{name, type, defaultValue?, description?, displayName?,
+  category?, bindable?, visible?, required?, readOnly?, themeable?, heritable?, attributeName?}`; `name` is the
+  property name (`%pp%name%/pp%`), `type` a short name (`String`, `Number`, `Boolean`, `INT`, `REAL` …) or a tchmi ref.
+  A new parameter is written as the user control editor writes one (markup name `data-tchmi-<lower-case name>`, setter
+  and getter names, designer member order); fields not given keep their value; `defaultValue: null` removes the
+  default. The result is checked against the Framework package's `UserControlConfig.Schema.json` (only new problems,
+  compared per parameter name). It reports `%pp%` names no parameter declares and every host that passes a removed or
+  unknown parameter or misses a required one. `updateHosts=true` removes the attributes of removed and unknown
+  parameters from those hosts (planned, and dirty host tabs refused, before the JSON is written; a host write that still
+  fails gives `HostsNotUpdated` and a `Reason` starting "Partly applied"). Ask the user before applying a removal.
+- **`create_hmi_function`**: tsconfig `module: none` gives a namespace script (`module TcHmi { export module Functions
+  { export module <ns> … } }` plus `registerFunctionEx`, dependency type `JavaScript`); an ES module setting gives
+  TE2000's ES module template (`import { Functions } from 'Beckhoff.TwinCAT.HMI.Framework/index.esm.js'`, `EsModule`).
+  The namespace defaults to the project name. `kind="codebehind"` runs once at `onInitialized`. TypeScript only
+  (`language="js"` only in a dry run: TE2000 does not register a staged JavaScript file). The `.function.json` is
+  checked against `FunctionDescription.Schema.json` before anything is written. Then it compiles (as
+  `compile_hmi_scripts`), reads the registration back and fetches the `.js` from the engineering server. Refuses an
+  existing target. Ask the user before applying.
+- **`compile_hmi_scripts`**: `node Packages\Microsoft.TypeScript.MSBuild.<v>\tools\tsc\tsc.js -p <HMI>
+  --listEmittedFiles`, as the build does (node from Visual Studio's `MSBuild\Microsoft\VisualStudio\NodeJs`, else
+  PATH); diagnostics (file, line, column, code, message), files written and lints (module syntax in a `module: none`
+  project, function descriptions that are invalid or do not fit their script). `files` compiles only those `.ts` with
+  the project's options (through a temporary tsconfig outside the project); `noEmit=true` only type-checks, in any
+  mode. Before an emit tsc lists the program (`--listFilesOnly`, `--showConfig`) and the run is refused when an output
+  would land outside the project or in a never-written folder, when the options redirect outputs (`outDir`,
+  `declarationDir`, `outFile`), or when an output is open with unsaved changes in XAE. Without an XAE it emits only when
+  Files mode would be allowed. Ask the user before compiling the whole project.
+
+#### Lifecycle, build, packages and symbols
+
+- **`delete_hmi_item`** finds what still uses the item: region and container `TargetContent`, user control hosts, URLs
+  in trigger and script-block JSON, `%f%` literals, function calls and Function actions, any attribute text naming the
+  URL or the qualified function name (JavaScript actions), and scripts, stylesheets, themes and HTML files that name
+  the URL (also folder-relative, `url("../../Images/Logo.png")`) or call the function. It refuses the startup view, the
+  login page and never-written paths, and a referenced item unless `force=true`. A user control goes with its
+  `.usercontrol.json`, a function with its `.function.json` and compiled `.js`. Ide mode deletes permanently
+  (`DeleteChild`); Files mode sends the files to the Recycle Bin (a drive without one deletes permanently and the result
+  says so). The hmi-trash backup exists either way.
+- **`rename_hmi_item`** renames or moves views, contents, user controls, functions, HTML pages and images (not
+  stylesheets, themes, localizations or other files `tchmiconfig` registers). A function takes the new file name as its
+  name: `.function.json`, code (`registerFunctionEx`, declaration, qualified calls), the compiled `.js` and pages' `%f%`
+  calls, Function actions and JavaScript actions follow. The startup view and login page follow the item. Before
+  anything moves, the tabs of the item and of every page to rewrite are closed and those pages re-hashed; a page that
+  changed since the plan stops the rename with `Conflict`. References are rewritten through the page protocol as span
+  edits on whole URLs or names; a page that still fails after the move makes the result partial (`Applied=false`,
+  `MayHaveApplied=true`, a rollback call named). References in scripts and stylesheets, and other spellings, are listed
+  for a manual fix. Moves into the project root are refused (TE2000 does not register them).
+- **`build_hmi_project`**: `ITcHmiProject.Build(configuration, updateUi: false)` under the dialog watch, DTE
+  `BuildProject` when that call fails. Returns `NewErrors`/`NewWarnings`, every current error and warning of the
+  project and the output lines it added.
+- **`manage_hmi_packages`**: `list` shows `packages.config` with the restore state, the versions each package has
+  offline (`C:\ProgramData\Beckhoff\NuGetPackages`, the solution's `Packages`, the NuGet cache) with `NewerLocal`,
+  version skew within a release line, and the package sources (names and locations only; credentials are never read; a
+  feed URL is shown without user info, query string or an `/auth/<key>/` segment). `add`/`update`/`remove` go through
+  `AddNuGetPackage`/`RemoveNuGetPackage` from a configured source only (a local source with the version is picked when
+  none is named). Core packages (Framework, Server, TypeScript, standard Controls and Functions) are never removed;
+  `remove` refuses while another package depends on it, and while pages use its controls or functions unless
+  `force=true`. Afterwards it checks `packages.config`, waits for the engineering server to listen again and drops the
+  catalog cache.
+- **`map_hmi_symbol`**: `ITcHmiServer.MapSymbol(mapName, internalName, domain)`, then `GetMappedSymbols` and the
+  server configuration (through the secrets filter) are read back. For ADS the address comes from the dotted name
+  (`PLC1.MAIN.bStart` → `PLC1::MAIN::bStart`). Refused for a symbol already mapped and when an enabled ADS runtime is
+  on `Safety:BlockedNetIds`. A failed call can still leave an access entry in the server configuration; the tool warns.
+- After a TE2000 call returns, the waits that follow (registry, `packages.config`, server restart, Error List) keep
+  watching for a modal dialog and report one as `Blocked` with `MayHaveApplied=true`; once an item has moved or been
+  deleted, any later IDE failure becomes a warning so the report with the backup still arrives.
+
+#### Scratch copies and CI
+
+- **`start_hmi_scratch_server`** copies the HMI project to `%LOCALAPPDATA%\TwinCatMcp\hmi-scratch\<id>` (without
+  `tchmipublish.config.json`, any `TcHmiUserManagement.*.json`, build output and server working folders; only the
+  package versions `packages.config` pins, read-only), sets every ADS runtime of the copy `READ_ONLY` and, with
+  `noPlc=true` (default), disabled, disables every extension's `TARGET_SYSTEMS` (the event logger connects to the PLC
+  on its own), records the SHA-256 of every file as the baseline, writes `<Project>.scratch.sln`, and starts the
+  package's `TcHmiSrv.exe` with the IDE's argument template on free loopback ports (never 3000, 3003, 3004 or their
+  auth ports) in a job object that ends it with the MCP. `server=false` makes the copy only.
+- **`stop_hmi_scratch_server`** stops the server this MCP started for the id (recorded PID and job), confirms that
+  nothing serves the copy any more and deletes it. With `deleteCopy` omitted a copy with unapplied changes is kept and
+  they are listed (`PendingChanges`): ask the user before `deleteCopy=true`. A copy an IDE has open is never deleted.
+- **`apply_hmi_scratch_changes`** diffs the copy against its baseline and applies the work through the original's own
+  mode: new views, contents and user controls with `create_hmi_item` then `write_hmi_file`, changed pages, scripts,
+  styles and dependent JSON with `write_hmi_file` against the baseline hash, `startupView`/`activeTheme`/`loginPage`
+  with `set_hmi_project_config`. Refuses everything when an original file changed since the copy was made. Deletions,
+  new functions and other new files are listed as `Skipped`. `ideMode:'files'` for an original no IDE has open.
+- **`restore_hmi_packages`** runs an existing `nuget.exe` (parameter, `TWINCAT_MCP_NUGET`, the TE2000 install's
+  `bin\nuget\nuget.exe`, or PATH; never downloaded): `restore <packages.config> -PackagesDirectory <solution>\Packages
+  -NonInteractive -Source <folder>` from local or UNC folders only (default `%ProgramData%\Beckhoff\NuGetPackages`).
+  Refused while an IDE or server holds the project.
+- **Licensing.** A `TcHmiSrv.exe` that no XAE started runs as a runtime server: without a TF2000 license (or trial)
+  it answers HTTP 460 "License Expired". `start_hmi_scratch_server` then reports `LicenseRequired`, stops the server
+  and keeps the copy: Files-mode work goes on, and the copy's `.scratch.sln` can be opened with `open_xae_project` (ask
+  the user; the copy's ADS runtimes are read-only or disabled) to render through the IDE's own engineering server.
+- **CI.** `scripts/hmi-ci.ps1` drives the server over stdio: `restore_hmi_packages`, `validate_hmi_project` (fails on
+  errors), `tsc --noEmit`, then `start_hmi_scratch_server`, `screenshot_hmi_page` (runtime look) per `-Page`, and
+  `stop_hmi_scratch_server`. `docs/ci/hmi-ci.sample.yml` runs it on a Windows agent with TE2000. On an unlicensed agent
+  the render step reports `render SKIPPED (LicenseRequired)`; `-RequireRender` makes that a failure.
+
+#### Typical workflows
+
+**A page: orient, catalog, create and edit with preview, validate, build.**
+
+1. `get_hmi_project`: `Mode`, server, conventions, script style. `IdeElsewhere` → `attach_xae_shell` to the named
+   XAE; nothing open → ask the user (`open_xae_project`, `ideMode:'files'`, or a scratch copy).
+2. `read_hmi_page` of the view that hosts contents (outline), `list_hmi_control_types`, `describe_hmi_control_type`
+   for the types to place, `list_hmi_symbols` for the bindings.
+3. `create_hmi_item` with `dryRun=true`, show the plan, then without it.
+4. `edit_hmi_page` with `expectedHash` and `preview=true`; read the findings and `BlockedWrites` (expected empty),
+   `inspect_hmi_preview` when the image does not explain something; repeat until the findings are clean.
+5. `validate_hmi_project` (zero errors), `build_hmi_project` when build output is wanted, `save_project`, then show the
+   diff and the last screenshot to the user. Never publish.
+
+**A user control.** `create_hmi_item kind=usercontrol`, `set_hmi_usercontrol_parameters` (dry run first),
+`edit_hmi_page` on the user control with controls bound to `%pp%<name>%/pp%`, `screenshot_hmi_page` of the user
+control, then `add_usercontrol` on a page with `preview=true`.
+
+**A function.** `create_hmi_function` (dry run first), bind `%f%TcHmi.Functions.<ns>.<name>(…)%/f%` as the result
+names it (with `refreshDesigner=true`, or after opening a page in XAE, so previews load the script),
+`screenshot_hmi_page`. After changing a script with `write_hmi_file`, run `compile_hmi_scripts`.
+
+**Without touching the real project.** `start_hmi_scratch_server`, then the steps above with
+`project='scratch:<id>'` (Files mode; `look='runtime'` previews when the server is licensed, else open the copy's
+`.scratch.sln` with `open_xae_project`), `apply_hmi_scratch_changes` (dry run, ask, apply), `stop_hmi_scratch_server`.
+
+When a result has `Blocked`, give the user the dialog's title and text and retry after they have answered it in XAE.
+
+#### Limits
+
+- The designer look shows no live values and runs no triggers; the runtime look needs a scratch copy, and on a
+  standalone scratch server a TF2000 license (unverified for lack of one).
+- The preview guard is client-side: server extensions and scheduled server events run regardless.
+- `get_hmi_preview_url` is unguarded by nature.
+- JavaScript functions cannot be created (TE2000 does not register a staged `.js`); `updateHosts` does not set missing
+  required parameters; code-behind has no lint for duplicate top-level names in ES module projects; `compile_hmi_scripts`
+  with `files` compiles those files' whole import graph.
+- `rename_hmi_item` does not rewrite references in scripts and stylesheets (it lists them). `manage_hmi_packages
+  restore` only explains (TE2000 has no restore call).
+- `map_hmi_symbol` was verified only with an unreachable runtime (the call returns false and the tool reports it).
+- Files mode does not write `tchmi.project.Schema.json` (the designer regenerates it), does not set `locale`, does not
+  reproduce the session-dependent order of `dependencyFiles` entries, and its ES module `IncludeAs` metadata was not
+  compared with IDE output.
+- `apply_hmi_scratch_changes` does not apply deletions or new functions and code-behind (listed as `Skipped`).
+- A view created in a subfolder in Ide mode times out: TE2000's `AddView("Folder\Name")` writes `Name.view.view`.
+- The runtime-look preview of a user control on its own renders it in a generated host without parameters, so its
+  `%pp%` bindings show empty, not the parameter defaults; place it on a page with `add_usercontrol` to see values.
+- On a scratch copy the generated preview files (`mcp-preview-*.html`, `mcp-preview-host-*.view`) are reported by
+  `validate_hmi_project` as `UNREGISTERED_FILE` warnings; they are never applied back to the original.
+- Publishing is not offered.
+
 ### Disk writes and open editor tabs
 
 XAE offers to reload a file changed on disk only while it is open in a tab, and an open
@@ -134,9 +477,19 @@ ambiguous.
 Tool errors now carry their cause (for example `Invalid argument: ...` or the COM error),
 not just "An error occurred invoking".
 
+### Stuck XAE
+
+`open_xae_project` watches the open instead of blocking without limit. A modal dialog in XAE is returned as
+an error with its text (answer it in XAE; the server never answers dialogs). If the solution has not opened
+after `Automation:OpenTimeoutSeconds` (default 300 s), the tool returns a timeout error naming the XAE process
+while the open keeps running; `get_project_status` then answers "(still opening)" at once. If it never
+finishes, `disconnect_xae_shell terminate=true` kills the XAE this server launched (unsaved changes in it are
+lost) and frees the session. An attached XAE is never terminated.
+
 ## Results, dry runs and persistence
 
-Every mutation is audited with its operation and target. New mutations return:
+Every mutation is audited with its operation and target. The TwinCAT HMI tools have their own result shape
+([Result shape](#result-shape)). The other new mutations return:
 
 - `Applied`, `Succeeded`: true after successful execution.
 - `DryRun`: true for policy-only previews, which never invoke COM or touch files.

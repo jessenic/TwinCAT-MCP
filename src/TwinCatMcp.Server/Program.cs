@@ -43,6 +43,14 @@ builder.Services.AddSingleton<StaThreadDispatcher>();
 builder.Services.AddSingleton<XaeShellSession>();
 // File-writing tools close the file's XAE tab first (the IDE only offers to reload files open in a tab).
 builder.Services.AddSingleton<IOpenDocumentCloser>(sp => sp.GetRequiredService<XaeShellSession>());
+// TwinCAT HMI previews: one headless Edge (or Chrome), started on the first screenshot and closed after 10 idle
+// minutes; Hmi:PreviewBrowser picks another executable.
+builder.Services.AddSingleton(_ => new TwinCatMcp.Hmi.Preview.HmiPreviewBrowser(new TwinCatMcp.Hmi.Preview.HmiPreviewBrowserOptions
+{
+    BrowserPath = builder.Configuration["Hmi:PreviewBrowser"] is { Length: > 0 } previewBrowser ? previewBrowser : null,
+}));
+// TwinCAT HMI scratch servers: TcHmiSrv processes this server starts for scratch copies; stopped on shutdown.
+builder.Services.AddSingleton<TwinCatMcp.Hmi.Scratch.HmiScratchServers>(_ => new TwinCatMcp.Hmi.Scratch.HmiScratchServers());
 
 // --- Beckhoff Infosys documentation lookup (HTTP only, no TwinCAT dependency) ---
 builder.Services.AddSingleton<TwinCatMcp.Docs.IInfosysFetcher, TwinCatMcp.Docs.HttpInfosysFetcher>();

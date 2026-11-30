@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/TwinCatMcp.Automation/TwinCatMcp.Automation.csproj" />
     <Project Path="src/TwinCatMcp.Docs/TwinCatMcp.Docs.csproj" />
+    <Project Path="src/TwinCatMcp.Hmi/TwinCatMcp.Hmi.csproj" />
     <Project Path="src/TwinCatMcp.Runtime/TwinCatMcp.Runtime.csproj" />
     <Project Path="src/TwinCatMcp.Safety/TwinCatMcp.Safety.csproj" />
     <Project Path="src/TwinCatMcp.Server/TwinCatMcp.Server.csproj" />
@@ -10,6 +11,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/TwinCatMcp.Automation.IntegrationTests/TwinCatMcp.Automation.IntegrationTests.csproj" />
     <Project Path="tests/TwinCatMcp.Docs.Tests/TwinCatMcp.Docs.Tests.csproj" />
+    <Project Path="tests/TwinCatMcp.Hmi.Tests/TwinCatMcp.Hmi.Tests.csproj" />
     <Project Path="tests/TwinCatMcp.Runtime.Tests/TwinCatMcp.Runtime.Tests.csproj" />
     <Project Path="tests/TwinCatMcp.Safety.Tests/TwinCatMcp.Safety.Tests.csproj" />
     <Project Path="tests/TwinCatMcp.Source.Tests/TwinCatMcp.Source.Tests.csproj" />

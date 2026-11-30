@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <HmiCommunicationServerPort>3004</HmiCommunicationServerPort>
+  </PropertyGroup>
+  <Target Name="Clean" DependsOnTargets="$(CleanDependsOn)" />
+  <ItemGroup>
+    <Folder Include="Fonts\" />
+    <Folder Include="Images" />
+    <Folder Include="Pages" />
+    <Content Include=".tfignore">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Controls\Motor.usercontrol">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Controls\Motor.usercontrol.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Controls\Motor.usercontrol</DependentUpon>
+    </Content>
+    <Content Include="Desktop.view">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Fonts\Fonts.css">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Pages\Motors.content">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="Scripts\Legacy.function.json">
+      <SubType>Content</SubType>
+      <DependentUpon>Scripts\Legacy.ts</DependentUpon>
+    </Content>
+    <Content Include="Scripts\Legacy.ts">
+      <SubType>Content</SubType>
+    </Content>
+    <Content Include="tsconfig.tpl.json">
+      <SubType>Content</SubType>
+      <Visible>true</Visible>
+    </Content>
+  </ItemGroup>
+</Project>
