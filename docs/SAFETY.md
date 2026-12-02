@@ -39,12 +39,25 @@ What the PLC code tools do beyond the change itself:
   of the object they touch (only that file's documents), so the change is on disk at
   once and unsaved edits a user made to the same file in XAE are saved with it. Each
   write is read back and reported as failed when the object does not hold the text.
-- `close_project` does not discard unsaved work unless `discardUnsaved=true` is passed.
-- File parameters: input files (`...TextFile`, `networkXmlFile`) are only read, must be
-  absolute paths of at most 16 MB and may not lie in a TwinCAT or Windows system folder.
+- `close_project` without `discardUnsaved=true` is refused while XAE has unsaved
+  documents, while code written in the session is not in its file, and while PLC objects
+  created, deleted or imported through the server are not saved to the project file.
+  That is all it checks: other unsaved project changes (libraries, tasks, I/O, links,
+  changes made by hand in XAE's tree) are discarded by a close without a warning, so run
+  `save_project` before closing.
+- File parameters: input files (`...TextFile`, `networkXmlFile`) are only read. They
+  must be absolute paths on a local drive, `.xml`, `.st` or `.txt`, at most 16 MB,
+  strict UTF-8 (or UTF-16 with a byte order mark), and may not lie in a TwinCAT or
+  Windows system folder. Network and device paths (`\\server\share`, `\\?\`, `\\.\`) are
+  refused, so a path taken from untrusted text cannot make the server open a connection
+  to another host, and junctions and symbolic links are resolved before the folder
+  check. Within these rules any such file the user can read is accepted: the content of
+  an input file ends up in the PLC object and in the result (diff preview), so treat a
+  file path from untrusted content like any other instruction from it.
   Output files (`toFile=true`, the previous text of a large write) are new `.xml`/`.st`/
-  `.txt` files in the given directory or `%TEMP%\TwinCatMcp\plc-code`; nothing is
-  overwritten.
+  `.txt` files in the given directory (same path rules) or `%TEMP%\TwinCatMcp\plc-code`;
+  nothing is overwritten. The read tools with `toFile=true` create these files without a
+  safety toggle.
 - A modal dialog in XAE is reported with its title and never answered.
 
 > Removal note: the old `SafeMode`, `WritableSymbolPatterns`, `WritableSourcePathPatterns`,

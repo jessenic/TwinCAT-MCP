@@ -8,6 +8,11 @@ not require TwinCAT interop assemblies. The APIs were cross-checked against
 [Automation Interface documentation](https://infosys.beckhoff.com/content/1033/tc3_automationinterface/index.html).
 TcAutomation is not added as a dependency or vendored into this repository.
 
+When the server launches the IDE itself it starts the newest XAE Shell registered on the
+machine. `Automation:DteProgId` (environment `Automation__DteProgId`) picks another one,
+for example `TcXaeShell.DTE.15.0` for the 32-bit shell or `TcXaeShell.DTE.17.0` for the
+64-bit shell.
+
 ## Tool reference
 
 | Area | Tools |
@@ -73,7 +78,9 @@ repositories without a failure; it is for reading only, the XML stays authoritat
 Negations in the view: a negated operand is `NOT x`; an input negated on the box (the
 box's `InputFlags` list, one entry per input) is `NOT (...)` on that input; a negated box
 output is `NOT (...)` around the box; a negated coil or output assignment is
-`x := NOT (...)`. A box whose `InputFlags` count differs from its inputs gets a
+`x := NOT (...)`. Set and reset (`S=`/`R=`) are shown the same way for the last coil of a
+network, a coil in the middle of it and a box output stored directly in a variable. A box
+whose `InputFlags` list (also an empty one) differs in length from its inputs gets a
 `(* WARNING ... *)` line in its network.
 
 ### Large diagrams: minified XML, files and single networks
@@ -82,10 +89,10 @@ A large FBD/LD body is hundreds of kilobytes of XML, about half of it indentatio
 
 | Need | Parameter (`read_plc_object_code`, `read_pou_source`) |
 |---|---|
-| Smaller XML | `minifyGraphicalXml=true`: no whitespace between elements; values are untouched. It can be written back as it is |
+| Smaller XML | `minifyGraphicalXml=true`: no whitespace between elements; values are untouched. It can be written back as it is, also as one network inside a body that is not minified (before a write every element without line breaks gets them, because XAE re-indents such parts and would alter empty values) |
 | Keep the text out of the conversation | `toFile=true` (`outputDirectory` optional): the result has `ImplementationFile`/`DeclarationFile` with `Path`, `Bytes`, `Sha256` |
 | Find a network | `listNetworks=true`: number, title, label, comment and size of each network |
-| One network | `network="3"` (number, title or label): its XML and view only |
+| One network | `network="3"` (number, title or label): its XML and view only. `#3` always means position 3; a number that is also the title or label of another network is refused as ambiguous |
 | View not needed | `includeView=false` |
 
 Writing: `write_plc_object_declaration` / `write_plc_object_implementation` (and the
@@ -93,19 +100,40 @@ file-based `write_pou_*`) take the text inline or as `new...TextFile`, an absolu
 `edit_plc_object_network` changes one network of an FBD/LD body without sending the rest:
 `operation` `replace`, `insert` (`network` is the new position, `0` appends) or `delete`,
 with the network XML (one `<o>` element, as a single-network read returns it) inline or as
-`networkXmlFile`. `dryRun=true` reports the resulting size without writing.
+`networkXmlFile`. `dryRun=true` runs the checks without writing. When the new text came
+from a file (and for every network edit) the text from before is returned as
+`PreviousTextFile` instead of inline: after a write, after a write that could not be
+verified, and for a dry run.
 
-File rules: input files are only read; they must be absolute paths, at most 16 MB, and not
-inside a TwinCAT or Windows system folder. Output files are always new files (`.xml`,
-`.st`, `.txt`, name plus timestamp) in `outputDirectory` or `%TEMP%\TwinCatMcp\plc-code`;
-an existing file is never overwritten, so a project file cannot be replaced this way.
+File rules: input files are only read. They must be absolute paths on a local drive
+(`\\server\share`, `\\?\` and `\\.\` paths are refused, links and junctions are resolved
+first), `.xml`, `.st` or `.txt`, at most 16 MB, not inside a TwinCAT or Windows system
+folder, and strict UTF-8 (or UTF-16 with a byte order mark): a file in ANSI/Windows-1252
+is refused, because its non-ASCII characters would otherwise be written into the PLC code
+as replacement characters and then verify against themselves. Output files are always new
+files (`.xml`, `.st`, `.txt`, name plus timestamp) in `outputDirectory` (same path rules)
+or `%TEMP%\TwinCatMcp\plc-code`; an existing file is never overwritten, so a project file
+cannot be replaced this way.
 
 Every FBD/LD write checks each box: the `InputFlags` list (per-input negations) and the
 `InputParam` names must have one entry per input in `InputItems`, otherwise the negations
-move to other inputs while the XML stays valid and the build passes. A write that
-introduces such a box is refused and names the network and box;
-`allowInputFlagMismatch=true` writes it anyway and returns the finding as a warning.
-Mismatches the body already had are reported as warnings only.
+move to other inputs while the XML stays valid and the build passes. A function block call
+needs a name for every input; operator boxes store no names (or only `EN`), and functions,
+programs, actions and methods may come without names. A write that introduces such a box
+is refused and names the network and box; `allowInputFlagMismatch=true` writes it anyway
+and returns the finding as a warning. A mismatch the body already had is a warning only as
+long as its box is unchanged (the network's number and title do not matter); editing that
+box without repairing it counts as introducing the mismatch.
+
+Item Ids are not renumbered. A network that was copied from another one keeps its Ids;
+Ids that become duplicates through a write are reported in `Warnings`.
+
+Graphical XML is not validated beyond this. A body XAE cannot load (for example a network
+that uses archive types the body's `TypeList` does not declare) is not caught before the
+write: on 3.1.4026 the POU could then no longer be looked up in the tree, and the write
+result said so (`Applied=true`, `StoredState` `unknown`, with the text from before). Edit
+XML that XAE produced rather than composing boxes from nothing; use PLCopen import for new
+logic.
 
 ### Verified writes
 
@@ -123,21 +151,40 @@ with unsaved edits. The tools therefore work like this:
   `edit_plc_object_network` save the object's file before and after the change (only the
   documents of that file, through `Document.Save`), read the text back through a new tree
   lookup and compare it with what was written: line ends and trailing line breaks are
-  ignored for text, layout whitespace for graphical XML, nothing else. After a graphical
+  ignored for text; layout whitespace and the spelling of an empty element (`<v />` or
+  `<v></v>`) for graphical XML; nothing else. After a graphical
   write the other members of the file are compared with their state before it and written
-  back if the reload reverted them.
-- The result has `Verified`, `StoredState` (`match`, `empty`, `unchanged`, `different`),
-  `StoredLength`, `OnDisk`, `File` and `Attempts`. `Succeeded` is true only when the
-  read-back matches; a write that did not land is retried once and then reported as a
-  failure that says what the object holds instead. A graphical write is refused while
-  documents of the file cannot be saved (for example a read-only file).
+  back if the reload reverted them. Members kept in a folder inside the POU are included:
+  the folder is a level in the tree but not in the file.
+- The result has `Verified`, `StoredState` (`match`, `empty`, `unchanged`, `different`,
+  `unknown`), `StoredLength`, `OnDisk`, `File` and `Attempts`. `Succeeded` is true only
+  when the read-back matches; a write that did not land is retried once and then reported
+  as a failure that says what the object holds instead. `Applied=true` with `StoredState`
+  `unknown` means the text was set (or the setter failed after XAE had touched the file)
+  and could not be read back: the other members were still compared and put back, and
+  `PreviousText`/`PreviousTextFile` holds the text from before. A graphical write is
+  refused while documents of the file cannot be saved (for example a read-only file) and
+  when the object's file cannot be determined; an ST write in that case goes through with
+  a warning and `OnDisk` null, since nothing could be saved or checked on disk.
 - `save_project` and `build_project` compare every object written in the session with
-  the IDE and, after a save, with its file. A body that is empty where text was written,
-  or a file that does not hold the IDE's text, makes `save_project` fail with the list in
-  `Error`; other differences (somebody edited the object, it was deleted) are `Warnings`.
-  `build_project` reports the same list as `WrittenObjectWarnings`.
-- `close_project` refuses while documents are unsaved or a written object is not in its
-  file, and lists them in `Unsaved`; `discardUnsaved=true` closes anyway.
+  the IDE and, after a save, with its file. `save_project` fails with the list in `Error`
+  when a body is empty where text was written, is the text from before the write again,
+  belongs to an object that no longer exists, or when the file does not hold the IDE's
+  text. Other differences (somebody edited the object) and objects whose file is unknown
+  are `Warnings`. `build_project` only looks: it reports the same list as
+  `WrittenObjectWarnings` and sets `WrittenCodeLost` for the failing cases, and the
+  `save_project` after it still fails. A loss in the IDE is reported by one save; the
+  state found then is what later saves compare with, so an object emptied on purpose does
+  not fail every save.
+- `close_project` refuses while documents are unsaved, a written object is not in its
+  file, or PLC objects were created, deleted or imported through the server since the
+  last `save_project`, and lists them in `Unsaved`; `discardUnsaved=true` closes anyway.
+  Other unsaved project changes (libraries, tasks, I/O, links, changes made by hand in
+  the tree) are not detected.
+- The file-based `write_pou_declaration` / `write_pou_implementation` close every XAE
+  document of the file first (the editor tab and the hidden member documents), read the
+  file back after writing and return `Verified`, or `Error` saying what the file holds.
+  They are not part of the session's later checks.
 - A modal dialog that XAE shows during a create or write is returned as an error with its
   title; the server never answers dialogs.
 
