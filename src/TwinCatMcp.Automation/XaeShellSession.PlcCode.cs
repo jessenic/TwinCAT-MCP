@@ -138,6 +138,7 @@ public sealed partial class XaeShellSession
         var aspect = implementation ? "implementation" : "declaration";
         var warnings = new List<string>();
         string? previous = null;
+        string? requested = null; // the text asked for, once it is known
         var attempted = false;  // the setter was called: XAE may have reloaded the file even if it threw
         var set = false;        // the setter returned
         object? sysManager = null;
@@ -163,6 +164,7 @@ public sealed partial class XaeShellSession
                 return Refuse($"{ex.Message} Nothing was written.");
             }
 
+            requested = newText;
             var textToSet = newText;
             var graphical = false;
             if (implementation)
@@ -288,8 +290,9 @@ public sealed partial class XaeShellSession
                     warnings.Add($"The text is in the IDE but not in '{location.FilePath}' yet. Run save_project and read its report before the file is committed, built elsewhere or downloaded.");
             }
 
-            if (check.Matches)
-                _written.Record(treePath, implementation, newText, location?.FilePath, location?.Names, previous);
+            // Recorded also when the read-back does not match: save and build then keep reporting the object
+            // until it holds the text, or until a save has reported what it holds instead.
+            _written.Record(treePath, implementation, newText, location?.FilePath, location?.Names, previous);
 
             var applied = check.Matches || !PlcCodeComparison.Same(stored, previous);
             string? error = null;
@@ -329,6 +332,9 @@ public sealed partial class XaeShellSession
                 if (lost.Count > 0)
                     error += $" Other members of '{Path.GetFileName(location.FilePath)}' changed and could not be put back: {string.Join(" | ", lost)}";
             }
+            // The state is unknown, so the next save or build compares the object with what was asked for.
+            if (requested is not null)
+                _written.Record(treePath, implementation, requested, location?.FilePath, location?.Names, previous);
             return new PlcCodeWriteResult(Applied: true, Succeeded: false, treePath, PreviousText: previous, safetyReason, error,
                 StoredState: "unknown", File: location?.FilePath, Warnings: warnings.Count > 0 ? warnings : null);
         }

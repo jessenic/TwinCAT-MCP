@@ -167,7 +167,9 @@ with unsaved edits. The tools therefore work like this:
   when the object's file cannot be determined; an ST write in that case goes through with
   a warning and `OnDisk` null, since nothing could be saved or checked on disk.
 - `save_project` and `build_project` compare every object written in the session with
-  the IDE and, after a save, with its file. `save_project` fails with the list in `Error`
+  the IDE and, after a save, with its file. A write that failed its read-back (or whose
+  state is `unknown`) is compared too, with the text that was asked for. The list of
+  written objects ends with `close_project` and with the server process. `save_project` fails with the list in `Error`
   when a body is empty where text was written, is the text from before the write again,
   belongs to an object that no longer exists, or when the file does not hold the IDE's
   text. Other differences (somebody edited the object) and objects whose file is unknown
@@ -631,9 +633,17 @@ interrupted safely and may have changed the project.
 `Succeeded` reports whether the call completed. `check_xae_variable_links` reports
 command completion, not a validation verdict. Use `get_build_errors` for diagnostics.
 The check changes nothing, so its failures never set `MayHaveApplied`; the same holds for
-`generate_xae_mappings` when it fails before the command runs (the project could not be
-selected in Solution Explorer, or XAE reports the command as not available, which it does
-while Solution Explorer does not have the focus).
+`generate_xae_mappings` when it fails before the command runs (the item could not be
+selected in Solution Explorer, or XAE does not offer the command).
+
+XAE enables both commands by the item selected in Solution Explorer. `generate_xae_mappings`
+selects the project's `I/O > Mappings` node, where XAE offers Generate Mappings (checked on
+3.1.4024.22, 4024.78 and 4026.27, 32-bit and 64-bit shell, visible and hidden); the `I/O`
+node is expanded in Solution Explorer for that. `check_xae_variable_links` tries the
+`Mappings` node, the `I/O` node and the project node; on those builds XAE left Check
+Variable Links disabled for every tree item of a project with linked variables, and the
+tool then says so and names the items it tried. Use `get_mapping_info` to read the links
+and `build_project` to check them.
 
 Configuration edits normally affect the IDE's in-memory project. Call `save_project`
 to persist and `build_project` to compile. Solution creation saves the new .sln;

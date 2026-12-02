@@ -233,6 +233,7 @@ public sealed partial class XaeShellSession
     {
         if (_dte is null || _openProjectPath is null) throw new NothingAppliedException("Open or attach to a solution first.");
         var command = checkOnly ? "TwinCAT.CheckVariableLinks" : "TwinCAT.GenerateMappings";
+        string[] selections;
         try
         {
             var projectName = _selectedTwinCatProject;
@@ -245,22 +246,42 @@ public sealed partial class XaeShellSession
                 }
             }
             if (projectName is null) throw new InvalidOperationException("No TwinCAT project is available.");
+            selections = MappingCommandSelections(Path.GetFileNameWithoutExtension(_openProjectPath), projectName, checkOnly);
             // Select explicitly; never run against whichever project happens to have UI focus.
-            SelectInSolutionExplorer(Path.GetFileNameWithoutExtension(_openProjectPath) + "\\" + projectName);
+            SelectInSolutionExplorer(selections[^1]);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not NothingAppliedException && !IsComBusy(ex))
         {
             throw new NothingAppliedException($"Could not select the TwinCAT project in Solution Explorer, so {command} was not run: {UnwrapComMessage(ex)}", ex);
         }
-        // The commands are enabled only while Solution Explorer is the active window with the project selected.
-        if (!CommandAvailable(command))
+
+        // XAE enables these commands by the item selected in Solution Explorer, not by the project: Generate
+        // Mappings is offered on the I/O > Mappings node only (measured on 3.1.4024.78 and 4026.27, both shells).
+        // Each candidate is selected in turn with Solution Explorer as the active window; the last one tried is
+        // the project node, which the selection above has already proven to exist.
+        var available = false;
+        foreach (var selection in selections)
         {
-            try { RetryIfComBusy(() => { _dte.Windows.Item(SolutionExplorerWindowKind).Activate(); }); }
-            catch (Exception ex) when (ex is not OperationCanceledException && !IsComBusy(ex)) { /* reported below as "not available" */ }
-            if (!CommandAvailable(command))
-                throw new NothingAppliedException($"{command} is not available in this XAE Shell for the selected TwinCAT project " +
-                                                  "(the command is enabled only while Solution Explorer has the focus with the project selected). Nothing was run.");
+            try
+            {
+                SelectInSolutionExplorer(selection);
+                RetryIfComBusy(() => { _dte.Windows.Item(SolutionExplorerWindowKind).Activate(); });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !IsComBusy(ex)) { continue; }
+            if (CommandAvailable(command))
+            {
+                available = true;
+                break;
+            }
         }
+        if (!available)
+            throw new NothingAppliedException(
+                $"XAE does not offer {command} for this project: the command stayed disabled with each of these items selected in Solution Explorer: " +
+                string.Join(", ", selections.Select(s => $"'{s}'")) + ". " +
+                (checkOnly
+                    ? "XAE 3.1.4024 and 4026 were not seen to enable Check Variable Links for any tree item; use get_mapping_info to read the links and build_project to check them. "
+                    : "") +
+                "Nothing was run.");
         try
         {
             RetryIfComBusy(() => _dte.ExecuteCommand(command));
@@ -297,7 +318,13 @@ public sealed partial class XaeShellSession
         try { explorer = RetryIfComBusy(() => dte.Windows.Item(vsWindowKindSolutionExplorer).Object); }
         catch (Exception ex) when (!IsComBusy(ex)) { explorer = RetryIfComBusy(() => dte.ToolWindows.SolutionExplorer); }
 
-        object item = RetryIfComBusy(() => (object)explorer.GetItem(itemPath));
+        object item;
+        try { item = RetryIfComBusy(() => (object)explorer.GetItem(itemPath)); }
+        catch (Exception ex) when (!IsComBusy(ex) && itemPath.Contains('\\'))
+        {
+            // GetItem only finds items whose parents have been expanded once; walk down and expand them.
+            item = ExpandToItem(explorer, itemPath);
+        }
         if (item is IUiHierarchyItem typed)
         {
             RetryIfComBusy(() => typed.Select(vsUISelectionTypeSelect));
@@ -306,6 +333,51 @@ public sealed partial class XaeShellSession
             return;
         }
         RetryIfComBusy(() => { ((dynamic)item).Select(vsUISelectionTypeSelect); });
+    }
+
+    /// <summary>
+    /// The Solution Explorer items to try for a mapping command, in order; the last one is the TwinCAT project
+    /// node. Generate Mappings is a command of the I/O &gt; Mappings node. Check Variable Links was not seen enabled
+    /// on any item, so the nodes that hold links are tried before the project.
+    /// </summary>
+    internal static string[] MappingCommandSelections(string solutionName, string projectName, bool checkOnly)
+    {
+        var project = solutionName + "\\" + projectName;
+        return checkOnly
+            ? [project + "\\I/O\\Mappings", project + "\\I/O", project]
+            : [project + "\\I/O\\Mappings", project];
+    }
+
+    /// <summary>Finds a Solution Explorer item by walking down from the root and expanding each parent on the way.</summary>
+    private static object ExpandToItem(dynamic explorer, string itemPath)
+    {
+        var segments = itemPath.Split('\\');
+        dynamic items = RetryIfComBusy(() => explorer.UIHierarchyItems);
+        dynamic? current = null;
+        foreach (var segment in segments)
+        {
+            if (current is not null)
+            {
+                var parent = current;
+                items = RetryIfComBusy(() => parent.UIHierarchyItems);
+                var toExpand = items;
+                RetryIfComBusy(() => { toExpand.Expanded = true; });
+            }
+            var level = items;
+            var count = (int)RetryIfComBusy(() => (int)level.Count);
+            dynamic? found = null;
+            for (var i = 1; i <= count && found is null; i++)
+            {
+                var index = i;
+                var child = RetryIfComBusy(() => level.Item(index));
+                if (string.Equals((string)RetryIfComBusy(() => (string)child.Name), segment, StringComparison.OrdinalIgnoreCase))
+                    found = child;
+            }
+            if (found is null)
+                throw new ArgumentException($"Solution Explorer has no item '{segment}' in '{itemPath}'.");
+            current = found;
+        }
+        return (object)current!;
     }
 
     /// <summary>

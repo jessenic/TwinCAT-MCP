@@ -34,7 +34,7 @@ internal sealed class WrittenObjectTracker
 
     public IReadOnlyCollection<Entry> Entries => _entries.Values;
 
-    /// <summary>Records text that was written and verified in the IDE, with the text it replaced.</summary>
+    /// <summary>Records the text of a write (verified, or set without a matching read-back) and the text it replaced.</summary>
     public void Record(string treePath, bool implementation, string text, string? file, IReadOnlyList<string>? names, string? previousText = null)
     {
         var fingerprint = PlcCodeComparison.Fingerprint(text);

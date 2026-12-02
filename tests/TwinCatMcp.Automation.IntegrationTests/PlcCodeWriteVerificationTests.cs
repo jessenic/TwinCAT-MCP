@@ -162,6 +162,20 @@ public sealed class PlcCodeSessionLogicTests
     public void A_document_belongs_to_a_file_by_its_path_in_front_of_the_member_suffix(string documentName, bool expected)
         => Assert.Equal(expected, XaeShellSession.DocumentBelongsTo(documentName, @"C:\scratch\Plc1\PRG_Main.TcPOU"));
 
+    [Fact]
+    public void Generate_mappings_is_tried_on_the_mappings_node_before_the_project()
+        => Assert.Equal(
+            [@"Scratch\Machine\I/O\Mappings", @"Scratch\Machine"],
+            XaeShellSession.MappingCommandSelections("Scratch", "Machine", checkOnly: false));
+
+    [Fact]
+    public void The_link_check_is_tried_on_the_nodes_that_hold_links_and_ends_with_the_project()
+    {
+        var selections = XaeShellSession.MappingCommandSelections("Scratch", "Machine", checkOnly: true);
+        Assert.Equal(@"Scratch\Machine", selections[^1]);
+        Assert.Contains(@"Scratch\Machine\I/O\Mappings", selections);
+    }
+
     [Theory]
     [InlineData(true, "match")]      // a normal write
     [InlineData(true, "unknown")]    // set, but the read-back failed

@@ -93,11 +93,11 @@ public static class ConfigurationTools
     public static Task<string> UnlinkXaeVariables(XaeShellSession session, SafetyGate safety, string sourceTreePath, string targetTreePath, bool dryRun = false, CancellationToken cancellationToken = default)
         => Mutate(safety, "UnlinkXaeVariables", sourceTreePath + " -> " + targetTreePath, dryRun, () => session.LinkVariablesAsync(sourceTreePath, targetTreePath, true, cancellationToken));
 
-    [McpServerTool, Description("Runs TwinCAT.GenerateMappings with the selected TwinCAT project focused in Solution Explorer. The shell must expose that command; unavailable commands are reported as failures. Save afterwards. Audited; dryRun checks policy only.")]
+    [McpServerTool, Description("Runs TwinCAT.GenerateMappings for the selected TwinCAT project: its I/O > Mappings node is selected in Solution Explorer (the I/O node gets expanded), where XAE offers the command. If XAE does not offer it, that is reported as a failure and nothing is run. Save afterwards. Audited; dryRun checks policy only.")]
     public static Task<string> GenerateXaeMappings(XaeShellSession session, SafetyGate safety, bool dryRun = false, CancellationToken cancellationToken = default)
         => Mutate(safety, "GenerateXaeMappings", "selected project", dryRun, () => session.RunMappingCommandAsync(false, cancellationToken));
 
-    [McpServerTool, Description("Runs TwinCAT.CheckVariableLinks with the selected TwinCAT project focused. Reports command invocation, not a validation verdict; inspect build/errors afterwards. Audited; dryRun checks policy only.")]
+    [McpServerTool, Description("Runs TwinCAT.CheckVariableLinks for the selected TwinCAT project when XAE offers it. XAE 3.1.4024 and 4026 were not seen to enable this command for any tree item; the tool then fails with a message naming the items it tried and changes nothing (MayHaveApplied false). Use GetMappingInfo to read the links and BuildProject to check them. When it runs it reports command invocation, not a validation verdict. Audited; dryRun checks policy only.")]
     public static Task<string> CheckXaeVariableLinks(XaeShellSession session, SafetyGate safety, bool dryRun = false, CancellationToken cancellationToken = default)
         => Mutate(safety, "CheckXaeVariableLinks", "selected project", dryRun, () => session.RunMappingCommandAsync(true, cancellationToken), changesProject: false);
 
