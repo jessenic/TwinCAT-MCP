@@ -61,13 +61,88 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
   jumps. CFC pins that use the block's default names are not stored in the project and are
   shown as `in1`/`out1`. `search_plc_source` also searches these views.
 - **Edit**: read with `includeGraphicalXml=true`, edit the XML, and write it back with
-  `write_plc_object_implementation`. Only the same storage format is accepted (FBD and LD
+  `write_plc_object_implementation`, or change one FBD/LD network with
+  `edit_plc_object_network` (see below). Only the same storage format is accepted (FBD and LD
   are both `NWL`; `DefaultViewMode` picks the editor view); ST text never replaces a
   diagram, and malformed XML is refused. PLCopen XML through `import_plc_object` is the
   standard alternative for new logic; it lands at the path recorded in the file.
 
 The view was checked against about 400 real FBD, LD and CFC bodies from project
 repositories without a failure; it is for reading only, the XML stays authoritative.
+
+Negations in the view: a negated operand is `NOT x`; an input negated on the box (the
+box's `InputFlags` list, one entry per input) is `NOT (...)` on that input; a negated box
+output is `NOT (...)` around the box; a negated coil or output assignment is
+`x := NOT (...)`. A box whose `InputFlags` count differs from its inputs gets a
+`(* WARNING ... *)` line in its network.
+
+### Large diagrams: minified XML, files and single networks
+
+A large FBD/LD body is hundreds of kilobytes of XML, about half of it indentation.
+
+| Need | Parameter (`read_plc_object_code`, `read_pou_source`) |
+|---|---|
+| Smaller XML | `minifyGraphicalXml=true`: no whitespace between elements; values are untouched. It can be written back as it is |
+| Keep the text out of the conversation | `toFile=true` (`outputDirectory` optional): the result has `ImplementationFile`/`DeclarationFile` with `Path`, `Bytes`, `Sha256` |
+| Find a network | `listNetworks=true`: number, title, label, comment and size of each network |
+| One network | `network="3"` (number, title or label): its XML and view only |
+| View not needed | `includeView=false` |
+
+Writing: `write_plc_object_declaration` / `write_plc_object_implementation` (and the
+file-based `write_pou_*`) take the text inline or as `new...TextFile`, an absolute path.
+`edit_plc_object_network` changes one network of an FBD/LD body without sending the rest:
+`operation` `replace`, `insert` (`network` is the new position, `0` appends) or `delete`,
+with the network XML (one `<o>` element, as a single-network read returns it) inline or as
+`networkXmlFile`. `dryRun=true` reports the resulting size without writing.
+
+File rules: input files are only read; they must be absolute paths, at most 16 MB, and not
+inside a TwinCAT or Windows system folder. Output files are always new files (`.xml`,
+`.st`, `.txt`, name plus timestamp) in `outputDirectory` or `%TEMP%\TwinCatMcp\plc-code`;
+an existing file is never overwritten, so a project file cannot be replaced this way.
+
+Every FBD/LD write checks each box: the `InputFlags` list (per-input negations) and the
+`InputParam` names must have one entry per input in `InputItems`, otherwise the negations
+move to other inputs while the XML stays valid and the build passes. A write that
+introduces such a box is refused and names the network and box;
+`allowInputFlagMismatch=true` writes it anyway and returns the finding as a warning.
+Mismatches the body already had are reported as warnings only.
+
+### Verified writes
+
+On TwinCAT 3.1.4024 an ST text set through the Automation Interface stays in an unsaved,
+invisible document of the object's file. A later graphical write to any object in the
+same file (a POU file holds the POU and all its actions, methods, properties and
+transitions) reloads the file from disk, and the unsaved text is gone without an error;
+closing the solution drops it as well. 3.1.4026 has the same effect while the POU is open
+with unsaved edits. The tools therefore work like this:
+
+- `create_plc_object` saves the file that holds the new object and returns its `Guid`
+  (read from the file, as the tree item does not expose it) and `File`. The object can be
+  written at once.
+- `write_plc_object_declaration` / `write_plc_object_implementation` /
+  `edit_plc_object_network` save the object's file before and after the change (only the
+  documents of that file, through `Document.Save`), read the text back through a new tree
+  lookup and compare it with what was written: line ends and trailing line breaks are
+  ignored for text, layout whitespace for graphical XML, nothing else. After a graphical
+  write the other members of the file are compared with their state before it and written
+  back if the reload reverted them.
+- The result has `Verified`, `StoredState` (`match`, `empty`, `unchanged`, `different`),
+  `StoredLength`, `OnDisk`, `File` and `Attempts`. `Succeeded` is true only when the
+  read-back matches; a write that did not land is retried once and then reported as a
+  failure that says what the object holds instead. A graphical write is refused while
+  documents of the file cannot be saved (for example a read-only file).
+- `save_project` and `build_project` compare every object written in the session with
+  the IDE and, after a save, with its file. A body that is empty where text was written,
+  or a file that does not hold the IDE's text, makes `save_project` fail with the list in
+  `Error`; other differences (somebody edited the object, it was deleted) are `Warnings`.
+  `build_project` reports the same list as `WrittenObjectWarnings`.
+- `close_project` refuses while documents are unsaved or a written object is not in its
+  file, and lists them in `Unsaved`; `discardUnsaved=true` closes anyway.
+- A modal dialog that XAE shows during a create or write is returned as an error with its
+  title; the server never answers dialogs.
+
+Because writes now save the object's file, a write is on disk immediately; it no longer
+waits for `save_project` (which is still needed for the project and solution files).
 
 ### Visualizations
 
@@ -508,6 +583,10 @@ interrupted safely and may have changed the project.
 `check_plc_objects` returns the compiler's boolean verdict in `Value`;
 `Succeeded` reports whether the call completed. `check_xae_variable_links` reports
 command completion, not a validation verdict. Use `get_build_errors` for diagnostics.
+The check changes nothing, so its failures never set `MayHaveApplied`; the same holds for
+`generate_xae_mappings` when it fails before the command runs (the project could not be
+selected in Solution Explorer, or XAE reports the command as not available, which it does
+while Solution Explorer does not have the focus).
 
 Configuration edits normally affect the IDE's in-memory project. Call `save_project`
 to persist and `build_project` to compile. Solution creation saves the new .sln;
@@ -597,6 +676,12 @@ Run automated tests without the existing hardware-affecting E2E tests:
 ```powershell
 dotnet test TwinCatMcp.slnx --filter 'FullyQualifiedName!~XaeShellAutomationE2eTests'
 ```
+
+`PlcCodeWriteSequenceE2eTests` (`TWINCAT_E2E=1`) launches its own hidden XAE, creates a
+scratch solution under `%LOCALAPPDATA%\TwinCatMcp\plc-scratch`, and replays create ST
+action, immediate write, graphical write to a sibling action, build, save, close and
+reopen, checking the IDE and the POU file after each step. It deletes the solution and
+performs no activation, download or login.
 
 After building Debug, verify actual stdio tool discovery and dry-run/policy paths:
 

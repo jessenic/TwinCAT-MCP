@@ -117,7 +117,9 @@ public sealed partial class XaeShellSession
         if (project is null) throw new InvalidOperationException("Project creation returned no project; inspect the solution before retrying.");
         ReleaseComObject(ref _sysManager);
         _selectedTwinCatProject = name;
-        return new TwinCatProjectInfo(name, (string)project.FullName, true);
+        // Right after AddFromTemplate the shell is still loading the project and rejects calls for a moment.
+        object added = project;
+        return new TwinCatProjectInfo(name, RetryIfComBusy(() => (string)((dynamic)added).FullName), true);
     }, ct);
 
     public Task<string> GetXaeTreeXmlAsync(string treePath, CancellationToken ct) =>
@@ -222,26 +224,107 @@ public sealed partial class XaeShellSession
         return $"{source} -> {target}";
     }, ct);
 
+    /// <summary>
+    /// Runs TwinCAT.CheckVariableLinks or TwinCAT.GenerateMappings with the TwinCAT project selected in Solution
+    /// Explorer. Everything up to the command itself is read-only; a failure there is reported as
+    /// <see cref="NothingAppliedException"/> so the caller does not claim a possible partial change.
+    /// </summary>
     public Task<string> RunMappingCommandAsync(bool checkOnly, CancellationToken ct) => ConfigurationAsync(() =>
     {
-        if (_dte is null || _openProjectPath is null) throw new InvalidOperationException("Open or attach to a solution first.");
-        var projectName = _selectedTwinCatProject;
-        if (projectName is null)
-        {
-            foreach (var project in EnumerateTwinCatProjects((object)_dte))
-            {
-                projectName = project.Name;
-                break;
-            }
-        }
-        if (projectName is null) throw new InvalidOperationException("No TwinCAT project is available.");
-        // Select explicitly; never run against whichever project happens to have UI focus.
-        dynamic explorer = _dte.ToolWindows.SolutionExplorer;
-        RetryIfComBusy(() => explorer.GetItem(Path.GetFileNameWithoutExtension(_openProjectPath) + "\\" + projectName).Select(1));
+        if (_dte is null || _openProjectPath is null) throw new NothingAppliedException("Open or attach to a solution first.");
         var command = checkOnly ? "TwinCAT.CheckVariableLinks" : "TwinCAT.GenerateMappings";
-        RetryIfComBusy(() => _dte.ExecuteCommand(command));
+        try
+        {
+            var projectName = _selectedTwinCatProject;
+            if (projectName is null)
+            {
+                foreach (var project in EnumerateTwinCatProjects((object)_dte))
+                {
+                    projectName = project.Name;
+                    break;
+                }
+            }
+            if (projectName is null) throw new InvalidOperationException("No TwinCAT project is available.");
+            // Select explicitly; never run against whichever project happens to have UI focus.
+            SelectInSolutionExplorer(Path.GetFileNameWithoutExtension(_openProjectPath) + "\\" + projectName);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && ex is not NothingAppliedException && !IsComBusy(ex))
+        {
+            throw new NothingAppliedException($"Could not select the TwinCAT project in Solution Explorer, so {command} was not run: {UnwrapComMessage(ex)}", ex);
+        }
+        // The commands are enabled only while Solution Explorer is the active window with the project selected.
+        if (!CommandAvailable(command))
+        {
+            try { RetryIfComBusy(() => { _dte.Windows.Item(SolutionExplorerWindowKind).Activate(); }); }
+            catch (Exception ex) when (ex is not OperationCanceledException && !IsComBusy(ex)) { /* reported below as "not available" */ }
+            if (!CommandAvailable(command))
+                throw new NothingAppliedException($"{command} is not available in this XAE Shell for the selected TwinCAT project " +
+                                                  "(the command is enabled only while Solution Explorer has the focus with the project selected). Nothing was run.");
+        }
+        try
+        {
+            RetryIfComBusy(() => _dte.ExecuteCommand(command));
+        }
+        catch (Exception ex) when (checkOnly && ex is not OperationCanceledException && !IsComBusy(ex))
+        {
+            // The check changes nothing, so a failure of the command itself cannot have applied anything either.
+            throw new NothingAppliedException($"{command} failed: {UnwrapComMessage(ex)}", ex);
+        }
         return command;
     }, ct);
+
+    /// <summary>
+    /// Selects one item in Solution Explorer. 'ToolWindows' is a DTE2 member that neither XAE shell resolves by
+    /// name on its DTE object ("'System.__ComObject' does not contain a definition for 'ToolWindows'"), so the
+    /// window is taken from the Windows collection by its kind GUID (EnvDTE.Constants.vsWindowKindSolutionExplorer),
+    /// as <see cref="ReadErrorList"/> does for the error list. UIHierarchyItem.Select fails through IDispatch on
+    /// both shells (DISP_E_MEMBERNOTFOUND, by name and by DISPID), so it is called through the interface's vtable.
+    /// </summary>
+    private const string SolutionExplorerWindowKind = "{3AE79031-E1BC-11D0-8F78-00A0C9110057}";
+
+    private bool CommandAvailable(string command)
+    {
+        try { return RetryIfComBusy(() => (bool)_dte!.Commands.Item(command).IsAvailable); }
+        catch (Exception ex) when (ex is not OperationCanceledException && !IsComBusy(ex)) { return false; }
+    }
+
+    private void SelectInSolutionExplorer(string itemPath)
+    {
+        const string vsWindowKindSolutionExplorer = SolutionExplorerWindowKind;
+        const int vsUISelectionTypeSelect = 1;
+        dynamic dte = _dte!;
+        dynamic explorer;
+        try { explorer = RetryIfComBusy(() => dte.Windows.Item(vsWindowKindSolutionExplorer).Object); }
+        catch (Exception ex) when (!IsComBusy(ex)) { explorer = RetryIfComBusy(() => dte.ToolWindows.SolutionExplorer); }
+
+        object item = RetryIfComBusy(() => (object)explorer.GetItem(itemPath));
+        if (item is IUiHierarchyItem typed)
+        {
+            RetryIfComBusy(() => typed.Select(vsUISelectionTypeSelect));
+            if (!RetryIfComBusy(() => typed.IsSelected))
+                throw new InvalidOperationException($"'{itemPath}' did not become the selected item in Solution Explorer.");
+            return;
+        }
+        RetryIfComBusy(() => { ((dynamic)item).Select(vsUISelectionTypeSelect); });
+    }
+
+    /// <summary>
+    /// EnvDTE.UIHierarchyItem (dual; IID and member order from the EnvDTE type library, dte80a.olb). Declared here
+    /// because the project takes no reference on the EnvDTE interop assembly; only Select and IsSelected are
+    /// called, the other members keep the vtable slots in order.
+    /// </summary>
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("FBD0D024-09CD-4D9F-9E2B-CACD628426A5"),
+     System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsDual)]
+    private interface IUiHierarchyItem
+    {
+        [System.Runtime.InteropServices.DispId(1)] object DTE { [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.IDispatch)] get; }
+        [System.Runtime.InteropServices.DispId(2)] object Collection { [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.IDispatch)] get; }
+        [System.Runtime.InteropServices.DispId(0)] string Name { [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.BStr)] get; }
+        [System.Runtime.InteropServices.DispId(3)] object UIHierarchyItems { [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.IDispatch)] get; }
+        [System.Runtime.InteropServices.DispId(4)] object Object { [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.IDispatch)] get; }
+        [System.Runtime.InteropServices.DispId(5)] void Select(int how);
+        [System.Runtime.InteropServices.DispId(6)] bool IsSelected { [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.VariantBool)] get; }
+    }
 
     public Task<XaeTreeItemInfo> CreateRealtimeTaskAsync(string name, bool withImage, CancellationToken ct) =>
         ConfigurationAsync(() => CCreate("TIRT", name, withImage ? 0 : 1, null), ct);

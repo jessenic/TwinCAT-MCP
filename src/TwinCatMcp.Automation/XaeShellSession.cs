@@ -164,6 +164,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
             _selectedTwinCatProject = null;
             ReleaseComObject(ref _sysManager);
             _openProjectPath = current;
+            _written.Clear();
             if (current is not null)
                 ProjectOpened?.Invoke(Path.GetFullPath(current));
         }
@@ -254,6 +255,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
                 RetryIfComBusy(() => dte.MainWindow.Visible = _options.ShowIde);
             RetryIfComBusy(() => dte.Solution.Open(path));
             _openProjectPath = path;
+            _written.Clear();
             _selectedTwinCatProject = null;
             ReleaseComObject(ref _sysManager); // re-resolved lazily for the new project
 
@@ -261,23 +263,6 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
 
             string? fullName = TryGetString(() => (string)dte.Solution.FullName);
             return new ProjectInfo(Open: true, path, fullName);
-        });
-
-    public Task<ProjectInfo> CloseProjectAsync(CancellationToken ct) =>
-        RunAsync(() =>
-        {
-            RefreshAttachedProject();
-            if (_dte is { } dte && _openProjectPath is { } path)
-            {
-                RetryIfComBusy(() => dte.Solution.Close(SaveFirst: false));
-                var closed = new ProjectInfo(Open: false, path, FullName: null);
-                _openProjectPath = null;
-                _selectedTwinCatProject = null;
-                ReleaseComObject(ref _sysManager);
-                return closed;
-            }
-
-            return new ProjectInfo(Open: false, Path: null, FullName: null);
         });
 
     public Task<ProjectInfo> GetProjectStatusAsync(CancellationToken ct) =>
@@ -326,28 +311,14 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
         });
     }
 
-    public Task<AutomationOperationResult> SaveAllAsync(string safetyReason, CancellationToken ct) =>
+    public Task<BuildResult> BuildAsync(string? configuration, CancellationToken ct) =>
         RunAsync(() =>
         {
-            try
-            {
-                // Tree mutations (CreateChild/DeleteChild) update the IDE's in-memory project; the
-                // .plcproj/.tsproj on disk only follow on a save (builds and configuration
-                // activation save implicitly). Without an explicit save, CloseProject discards the
-                // structural changes while the created/deleted files on disk stay — leaving the
-                // project referencing deleted objects or orphaning new ones.
-                var dte = GetOrCreateDte();
-                RetryIfComBusy(() => dte.ExecuteCommand("File.SaveAll"));
-                return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason, "Saved all open documents and project files.");
-            }
-            catch (Exception ex)
-            {
-                return new AutomationOperationResult(Applied: true, Succeeded: false, ex.Message, safetyReason, Detail: null);
-            }
+            var result = RunBuildOperation(build: true, configuration);
+            // A build saves the project; objects this session wrote must still hold their text, in the IDE and on disk.
+            var findings = CheckWrittenObjects(disk: true, repair: false);
+            return findings.Count == 0 ? result : result with { WrittenObjectWarnings = findings.Select(f => f.Message).ToList() };
         });
-
-    public Task<BuildResult> BuildAsync(string? configuration, CancellationToken ct) =>
-        RunAsync(() => RunBuildOperation(build: true, configuration));
 
     public Task<BuildResult> CleanAsync(string? configuration, CancellationToken ct) =>
         RunAsync(() => RunBuildOperation(build: false, configuration));
@@ -487,46 +458,6 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
         string parentTreePath, string name, string kind, string? pouType, string? returnType, string safetyReason, CancellationToken ct) =>
         CreatePlcObjectAsync(parentTreePath, name, kind, new PlcObjectCreateOptions(PouType: pouType, ReturnType: returnType), safetyReason, ct);
 
-    /// <summary>
-    /// Creates a PLC object with ITcSmTreeItem.CreateChild: one call both writes the file and registers it with
-    /// the IDE (GUID and .xti in sync), which is why objects are never created by writing template files. The
-    /// kind and its vInfo come from <see cref="PlcObjectKinds"/>; a property's Get/Set are separate calls,
-    /// because TwinCAT creates a property without them.
-    /// </summary>
-    public Task<PlcObjectCreationResult> CreatePlcObjectAsync(
-        string parentTreePath, string name, string kind, PlcObjectCreateOptions options, string safetyReason, CancellationToken ct) =>
-        RunAsync(() =>
-        {
-            string? newTreePath = null;
-            var children = new List<string>();
-            try
-            {
-                var parent = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", parentTreePath)!;
-                var parentType = TryGetInt(() => Convert.ToInt32(ComGet(parent, "ItemType")));
-                var subType = PlcObjectKinds.Resolve(kind, options.PouType, parentType);
-                var calls = PlcObjectKinds.Plan(subType, name, options);
-
-                var child = ComInvoke(parent, "CreateChild", calls[0].Name, calls[0].SubType, "", calls[0].VInfo)!;
-                newTreePath = TryGetString(() => (string)ComGet(child, "PathName")!) ?? $"{parentTreePath}^{name}";
-                var guid = TryGetGuidFromXml(child);
-
-                foreach (var accessor in calls.Skip(1))
-                {
-                    var created = ComInvoke(child, "CreateChild", accessor.Name, accessor.SubType, "", accessor.VInfo)!;
-                    children.Add(TryGetString(() => (string)ComGet(created, "PathName")!) ?? $"{newTreePath}^{accessor.Name}");
-                }
-
-                return new PlcObjectCreationResult(Applied: true, Succeeded: true, newTreePath, guid, safetyReason, Error: null,
-                    Kind: PlcObjectKinds.Describe(subType), Children: children.Count > 0 ? children : null);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // A property may exist while one of its accessors failed: report what was made so it can be fixed or deleted.
-                return new PlcObjectCreationResult(Applied: newTreePath is not null, Succeeded: false, newTreePath, Guid: null, safetyReason,
-                    UnwrapComMessage(ex), Children: children.Count > 0 ? children : null);
-            }
-        });
-
     /// <summary>TwinCAT's CreateChild errors name the parent and child types; strip the reflection wrapper around them.</summary>
     private static string UnwrapComMessage(Exception ex)
         => (ex is System.Reflection.TargetInvocationException { InnerException: { } inner } ? inner : ex).Message;
@@ -594,60 +525,6 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
     /// <summary>The storage format of a graphical body (NWL holds both FBD and LD), or null for ST.</summary>
     private static string? StorageFormat(string? implementationText) => TwinCatMcp.Source.GraphicalCodeRenderer.RootTag(implementationText)?.ToUpperInvariant();
 
-    public Task<PlcCodeWriteResult> WritePlcObjectCodeAsync(
-        string treePath, bool implementation, string newText, bool dryRun, string safetyReason, CancellationToken ct) =>
-        RunAsync(() =>
-        {
-            try
-            {
-                var item = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", treePath)!;
-                string previous;
-                if (!implementation)
-                {
-                    if (item is not ITcPlcDeclaration decl)
-                        return Fail(MissingPlcAspect(treePath, "declaration"));
-                    previous = RetryIfComBusy(() => decl.DeclarationText);
-                    if (!dryRun)
-                        RetryIfComBusy(() => decl.DeclarationText = newText);
-                }
-                else
-                {
-                    if (item is not ITcPlcImplementation impl)
-                        return Fail(MissingPlcAspect(treePath, "implementation (GVLs/DUTs/folders have no executable body)"));
-                    previous = RetryIfComBusy(() => impl.ImplementationText);
-                    // A graphical body (FBD/LD networks, SFC, CFC) comes back as XML. It may be replaced by XML in the
-                    // same storage format (read with includeGraphicalXml, edit, write back; FBD and LD are both NWL),
-                    // but never by ST text or another format, which would throw away the diagram.
-                    var currentFormat = StorageFormat(previous);
-                    var newFormat = StorageFormat(newText);
-                    if (currentFormat != newFormat)
-                        return Fail(currentFormat is not null
-                            ? $"'{treePath}' is implemented in {GraphicalLanguage(previous)}; its body can only be replaced with {currentFormat} XML " +
-                              "as returned by ReadPlcObjectCode with includeGraphicalXml=true (edit that XML), or with PLCopen XML via ImportPlcObject. Nothing was written."
-                            : $"'{treePath}' is implemented in ST; it cannot be given a {GraphicalLanguage(newText)} XML body. Nothing was written.");
-                    if (newFormat is not null)
-                    {
-                        try { System.Xml.Linq.XElement.Parse(newText.Trim()); }
-                        catch (System.Xml.XmlException ex)
-                        {
-                            return Fail($"The new {newFormat} body is not well-formed XML ({ex.Message}); nothing was written.");
-                        }
-                    }
-                    if (!dryRun)
-                        RetryIfComBusy(() => impl.ImplementationText = newText);
-                }
-
-                return new PlcCodeWriteResult(Applied: !dryRun, Succeeded: true, treePath, previous, safetyReason, Error: null);
-            }
-            catch (Exception ex)
-            {
-                return Fail(ex.Message);
-            }
-
-            PlcCodeWriteResult Fail(string error) =>
-                new(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, error);
-        });
-
     public Task<AutomationOperationResult> DeletePlcObjectAsync(string treePath, string safetyReason, CancellationToken ct) =>
         RunAsync(() =>
         {
@@ -659,6 +536,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
                 var parent = ComGet(item, "Parent")!;
                 var itemName = (string)ComGet(item, "Name")!;
                 ComInvoke(parent, "DeleteChild", itemName);
+                _written.Forget(treePath);
                 return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason, $"Deleted '{treePath}'.");
             }
             catch (Exception ex)
@@ -786,21 +664,6 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
         $"'{treePath}' does not expose its {aspect} COM interface. If this is a valid PLC object, " +
         $"check COM interface registration and use an MCP process matching XAE bitness. " +
         $"Current MCP process: {IntPtr.Size * 8}-bit. No source was changed.";
-
-    private static string? TryGetGuidFromXml(object item)
-    {
-        try
-        {
-            string xml = (string)ComInvoke(item, "ProduceXml", false)!;
-            return XDocument.Parse(xml).Descendants()
-                .Select(e => (string?)e.Attribute("Id"))
-                .FirstOrDefault(id => !string.IsNullOrEmpty(id));
-        }
-        catch
-        {
-            return null;
-        }
-    }
 
     /// <summary>
     /// Snapshot of the IDE's build state: error/warning counts from the error list plus the number of
@@ -1131,6 +994,13 @@ catch (Exception ex)
             }
             catch (COMException ex) when ((ex.HResult == RpcECallRejected || ex.HResult == RpcEServerCallRetryLater) && attempt < maxAttempts)
             {
+                Thread.Sleep(delayMs);
+            }
+            catch (MissingMemberException ex) when (attempt < maxAttempts &&
+                (ex.Message.Contains("0x80010001", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("0x8001010A", StringComparison.OrdinalIgnoreCase)))
+            {
+                // The dynamic binder reports a call rejected during name lookup as "Could not get dispatch ID for
+                // <member> (error: 0x80010001)": the same busy shell, in a different exception.
                 Thread.Sleep(delayMs);
             }
         }
@@ -1675,6 +1545,7 @@ catch (Exception ex)
                 _hmiPending = null;
             _selectedTwinCatProject = null;
             _openProjectPath = null;
+            _written.Clear();
         }
     }
 

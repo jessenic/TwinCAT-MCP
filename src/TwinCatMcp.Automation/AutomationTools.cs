@@ -74,13 +74,20 @@ public static class AutomationTools
         CancellationToken cancellationToken = default)
         => Serialize(await session.OpenProjectAsync(path, cancellationToken));
 
-    [McpServerTool, Description("Closes the currently-open XAE project without saving.")]
-    public static async Task<string> CloseProject(XaeShellSession session, CancellationToken cancellationToken = default)
-        => Serialize(await session.CloseProjectAsync(cancellationToken));
+    [McpServerTool, Description("Closes the currently-open XAE project WITHOUT saving. Refused (Open stays true, Unsaved lists what would be lost) while XAE has " +
+        "unsaved documents or holds code written in this session that is not in its file yet: a close drops that without any prompt. " +
+        "Run save_project first; pass discardUnsaved=true only to throw the unsaved work away.")]
+    public static async Task<string> CloseProject(XaeShellSession session,
+        [Description("Close although unsaved work would be lost. Default false.")] bool discardUnsaved = false,
+        CancellationToken cancellationToken = default)
+        => Serialize(await session.CloseProjectAsync(discardUnsaved, cancellationToken));
 
     [McpServerTool, Description("Saves all pending changes in the open XAE project (project files and open documents). " +
         "IMPORTANT after CreatePlcObject/DeletePlcObject/ImportPlcObject: tree changes only persist to the .plcproj/.tsproj on a save " +
-        "(Build and ActivateConfiguration save implicitly) — closing without one discards them. Recorded to the audit log.")]
+        "(Build and ActivateConfiguration save implicitly) — closing without one discards them. " +
+        "The save is checked, not assumed: every declaration/implementation written in this session is compared with the IDE object and with its file on disk. " +
+        "Succeeded is false, with the objects named in Error, when written code is empty now or did not reach the file; Warnings lists objects whose " +
+        "text changed since the write and documents that are still unsaved. Recorded to the audit log.")]
     public static async Task<string> SaveProject(
         XaeShellSession session,
         SafetyGate safety,
@@ -99,6 +106,7 @@ public static class AutomationTools
         => Serialize(await session.GetProjectStatusAsync(cancellationToken));
 
     [McpServerTool, Description("Builds the open XAE project (or one of its solution configurations) and reports the resulting error/warning list. " +
+        "Result.WrittenObjectWarnings lists code written in this session that is empty, changed or missing from its file after the build (a build with 0 errors does not prove the code is there). " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to preview.")]
     public static async Task<string> BuildProject(
         XaeShellSession session,
@@ -186,6 +194,8 @@ public static class AutomationTools
         "(created as interface members); PropertyGet/PropertySet under a property. A Property gets its Get and Set by default (see accessors); " +
         "their paths are returned in Children. Code is ST; fill in declarations and bodies afterwards with WritePlcObjectDeclaration/" +
         "WritePlcObjectImplementation on the returned TreePath (methods, actions and property Get/Set have their own tree paths). " +
+        "The new object can be written at once: creation saves the object's file, looks the object up again and returns its Id (Guid) and File " +
+        "as stored on disk (Guid is null for folders, and with a Warning when the file does not hold the object yet). " +
         "Save with SaveProject. Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to preview without creating anything.")]
     public static async Task<string> CreatePlcObject(
         XaeShellSession session,
@@ -227,65 +237,196 @@ public static class AutomationTools
         "PREFER this over the file-based ReadPouSource whenever an XAE session has the project open: on-disk .TcPOU files can be stale " +
         "until the IDE saves. Implementation is null for GVLs/DUTs (declaration-only). For FBD, LD, SFC and CFC bodies ImplementationLanguage " +
         "names the language and ImplementationView renders the logic as ST-like text (networks as statements, S=/R= for set/reset coils, " +
-        "CFC as calls, SFC as steps/transitions); the stored XML is returned in Implementation only with includeGraphicalXml=true, which is " +
-        "what WritePlcObjectImplementation needs to edit a diagram.")]
+        "NOT for negated inputs, outputs and coils, CFC as calls, SFC as steps/transitions); the stored XML is returned in Implementation only with " +
+        "includeGraphicalXml=true, which is what WritePlcObjectImplementation needs to edit a diagram. " +
+        "LARGE DIAGRAMS (a small FBD action is 60-200 kB of XML): minifyGraphicalXml=true drops the layout whitespace (about half the size; it writes back " +
+        "unchanged); toFile=true writes declaration and implementation to files and returns path, size and SHA-256 instead of the text " +
+        "(write back with newImplementationTextFile); listNetworks=true lists an FBD/LD body's networks; network='3' (number, title or label) returns " +
+        "only that network's XML and view, to be changed with EditPlcObjectNetwork.")]
     public static async Task<string> ReadPlcObjectCode(
         XaeShellSession session,
         [Description("Tree path of the object, as reported by GetProjectTree, e.g. 'TIPC^MyPlcProject^MyPlcProject Project^POUs^FB_Sample'.")] string treePath,
         [Description("For a graphical (FBD/LD/SFC/CFC) body, also return its XML in Implementation (needed to edit it). Default false.")] bool includeGraphicalXml = false,
+        [Description("Return graphical XML without whitespace between elements (values are untouched). Default false.")] bool minifyGraphicalXml = false,
+        [Description("FBD/LD only: return just this network (1-based number, or its title or label) in Implementation and ImplementationView.")] string? network = null,
+        [Description("FBD/LD only: also return the list of networks (number, title, label, comment, size). Default false.")] bool listNetworks = false,
+        [Description("Write Declaration and Implementation (graphical XML included) to new files instead of returning them; the result has ImplementationFile/DeclarationFile with Path, Bytes and Sha256. Default false.")] bool toFile = false,
+        [Description("With toFile: absolute path of the directory for the files (created if missing). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
+        [Description("Return ImplementationView for graphical bodies. Default true; set false to save output when only the XML is needed.")] bool includeView = true,
         CancellationToken cancellationToken = default)
     {
         var result = await session.ReadPlcObjectCodeAsync(treePath, cancellationToken);
-        return Serialize(result.ImplementationView is not null && !includeGraphicalXml ? result with { Implementation = null } : result);
+        if (!result.Succeeded)
+            return Serialize(result);
+        var shaped = TwinCatMcp.Source.PlcCodeOutput.Shape(treePath.Split('^')[^1], result.Declaration, result.Implementation,
+            new TwinCatMcp.Source.CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView));
+        return Serialize(result with
+        {
+            Declaration = shaped.Declaration,
+            Implementation = shaped.Implementation,
+            ImplementationView = shaped.ImplementationView,
+            Networks = shaped.Networks,
+            Network = shaped.Network,
+            ImplementationFile = shaped.ImplementationFile,
+            DeclarationFile = shaped.DeclarationFile,
+            ImplementationLength = shaped.ImplementationLength,
+        });
     }
 
+    private const string VerifiedWriteNote =
+        "VERIFIED: after the write the object's file is saved in XAE, the text is read back from the IDE through a new tree lookup and compared with what was written, " +
+        "and the file on disk is checked. Succeeded=true means the read-back matched (Verified, StoredState 'match', StoredLength); otherwise Succeeded=false and " +
+        "Error says what the object holds now (empty, the previous text, or different text) — never assume a write landed without Succeeded=true. " +
+        "OnDisk tells whether the file holds the text too. A newly created object can be written at once. ";
+
     [McpServerTool, Description("Replaces the declaration block (e.g. 'FUNCTION_BLOCK ...' header plus VAR sections) of a PLC object through " +
-        "the open XAE session's Automation Interface — the change lands in the IDE's in-memory project, exactly as if typed in the editor. " +
+        "the open XAE session's Automation Interface — the change lands in the IDE's project, exactly as if typed in the editor. " +
         "PREFER this over the file-based WritePouDeclaration whenever an XAE session has the project open: direct file edits are invisible " +
         "to the IDE and get overwritten on its next save. Write the COMPLETE block including the header line, matching what ReadPlcObjectCode " +
-        "returns. REMEMBER: call SaveProject afterwards to persist to disk, and BuildProject to validate. Pass dryRun=true to preview the " +
+        "returns. " + VerifiedWriteNote +
+        "Call SaveProject afterwards (project files; it also re-checks every written object) and BuildProject to validate. Pass dryRun=true to preview the " +
         "change without writing anything. Not gated by the safety toggles — always permitted, recorded to the audit log.")]
     public static async Task<string> WritePlcObjectDeclaration(
         XaeShellSession session,
         SafetyGate safety,
         [Description("Tree path of the object, as reported by GetProjectTree.")] string treePath,
-        [Description("The complete new declaration text, replacing the existing block verbatim.")] string newDeclarationText,
+        [Description("The complete new declaration text, replacing the existing block verbatim. Give this or newDeclarationTextFile.")] string? newDeclarationText = null,
         [Description("If true, validate the tree path and return the current text without writing — read-only. Default false.")] bool dryRun = false,
+        [Description("Absolute path of a text file (UTF-8) holding the new declaration, instead of newDeclarationText. The file is only read.")] string? newDeclarationTextFile = null,
         CancellationToken cancellationToken = default)
     {
+        var text = TwinCatMcp.Source.ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile));
         // A dry run never mutates (it resolves the path and returns the current text), so it proceeds
         // regardless of the safety verdict — the verdict still rides along in SafetyReason so the
         // caller learns whether the real write would be allowed.
-        var decision = safety.CheckAutomationOperation("WritePlcObjectDeclaration");
+        var decision = safety.CheckAutomationOperation("WritePlcObjectDeclaration", treePath);
         if (!dryRun && !decision.IsAllowed)
             return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
 
-        return Serialize(await session.WritePlcObjectCodeAsync(treePath, implementation: false, newDeclarationText, dryRun, decision.Reason, cancellationToken));
+        var result = await session.WritePlcObjectCodeAsync(treePath, implementation: false, text, dryRun, decision.Reason, cancellationToken);
+        return Serialize(PreviousToFile(result, treePath, "declaration", toFile: newDeclarationTextFile is not null));
     }
 
     [McpServerTool, Description("Replaces the implementation body (the executable code) of a POU, method, action or property accessor through the open XAE session's Automation " +
-        "Interface — the change lands in the IDE's in-memory project, exactly as if typed in the editor. GVLs and DUTs have no implementation " +
+        "Interface — the change lands in the IDE's project, exactly as if typed in the editor. GVLs and DUTs have no implementation " +
         "and will be rejected. PREFER this over the file-based WritePouImplementation whenever an XAE session has the project open: direct " +
-        "file edits are invisible to the IDE and get overwritten on its next save. REMEMBER: call SaveProject afterwards to persist to disk, " +
-        "and BuildProject to validate. Pass dryRun=true to preview the change without writing anything. " +
+        "file edits are invisible to the IDE and get overwritten on its next save. " + VerifiedWriteNote +
+        "Call SaveProject afterwards (project files; it also re-checks every written object) and BuildProject to validate. Pass dryRun=true to preview the change without writing anything. " +
         "Graphical bodies (FBD/LD/SFC/CFC): write the edited XML from ReadPlcObjectCode(includeGraphicalXml=true) — same storage format only " +
-        "(FBD and LD share NWL; DefaultViewMode picks the editor view). ST text never replaces a diagram; malformed XML is refused. " +
+        "(FBD and LD share NWL; DefaultViewMode picks the editor view). ST text never replaces a diagram; malformed XML is refused. Minified XML is accepted " +
+        "(it is given line breaks before it goes to XAE, which would otherwise alter empty values). For large diagrams pass newImplementationTextFile " +
+        "(e.g. the file from ReadPlcObjectCode toFile=true, edited) or change one network with EditPlcObjectNetwork. " +
+        "A graphical write makes XAE reload the whole POU file from disk; the tool saves pending text of that file first, compares every other " +
+        "member (actions, methods, properties) before and after, writes back text that reverted and fails if something could not be put back. " +
+        "FBD/LD boxes are checked: a box's InputFlags list (per-input negations) must have as many entries as InputItems (and input names, where named); " +
+        "a write that introduces a mismatch is refused, because negations would silently move to other inputs. allowInputFlagMismatch=true writes anyway, with a warning. " +
         "To create graphical logic from scratch, PLCopen XML via ImportPlcObject is an alternative (it lands at the path recorded in the file). " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log.")]
     public static async Task<string> WritePlcObjectImplementation(
         XaeShellSession session,
         SafetyGate safety,
         [Description("Tree path of the POU, as reported by GetProjectTree.")] string treePath,
-        [Description("The complete new implementation source text, replacing the existing body verbatim.")] string newImplementationText,
-        [Description("If true, validate the tree path and return the current text without writing — read-only. Default false.")] bool dryRun = false,
+        [Description("The complete new implementation source text, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
+        [Description("If true, run all checks and return the current text without writing — read-only. Default false.")] bool dryRun = false,
+        [Description("Absolute path of a text file (UTF-8) holding the new implementation (ST or graphical XML), instead of newImplementationText. The file is only read; the previous body is then returned as a file too (PreviousTextFile).")] string? newImplementationTextFile = null,
+        [Description("FBD/LD: write although a box's InputFlags or input names do not line up with its inputs. Default false.")] bool allowInputFlagMismatch = false,
         CancellationToken cancellationToken = default)
     {
+        var text = TwinCatMcp.Source.ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile));
         // Same read-only dry-run contract as WritePlcObjectDeclaration.
-        var decision = safety.CheckAutomationOperation("WritePlcObjectImplementation");
+        var decision = safety.CheckAutomationOperation("WritePlcObjectImplementation", treePath);
         if (!dryRun && !decision.IsAllowed)
             return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
 
-        return Serialize(await session.WritePlcObjectCodeAsync(treePath, implementation: true, newImplementationText, dryRun, decision.Reason, cancellationToken));
+        var result = await session.WritePlcObjectCodeAsync(treePath, implementation: true, _ => text,
+            new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch), decision.Reason, cancellationToken);
+        return Serialize(PreviousToFile(result, treePath, "implementation", toFile: newImplementationTextFile is not null));
+    }
+
+    [McpServerTool, Description("Changes ONE network of an FBD/LD body without sending the whole diagram: replace or delete a network, or insert a new one. " +
+        "Read the network first with ReadPlcObjectCode(network='<number or title>') (or listNetworks=true for the list), edit its XML (one <o> element with a " +
+        "NetworkItems list) and pass it back here; the rest of the body is kept as it is. The write goes through the same verified path as " +
+        "WritePlcObjectImplementation (read-back comparison, file check, protection of the POU's other members, InputFlags check) and returns the same result fields; " +
+        "the body from before the edit is saved to a file (PreviousTextFile) instead of being returned. " +
+        "For an inserted network, give its items Ids that are not used elsewhere in the body when it was copied from another network. " +
+        "Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to run the checks without writing.")]
+    public static async Task<string> EditPlcObjectNetwork(
+        XaeShellSession session,
+        SafetyGate safety,
+        [Description("Tree path of the POU, action, method or accessor with the FBD/LD body.")] string treePath,
+        [Description("replace, insert or delete.")] string operation,
+        [Description("replace/delete: the network's 1-based number, or its title or label. insert: the number the new network gets (1 = first); omit or 0 to append.")] string? network = null,
+        [Description("replace/insert: the network's XML (one <o> element as returned by ReadPlcObjectCode with network=...). Give this or networkXmlFile.")] string? networkXml = null,
+        [Description("replace/insert: absolute path of a file holding the network's XML, instead of networkXml. The file is only read.")] string? networkXmlFile = null,
+        [Description("Write although a box's InputFlags or input names do not line up with its inputs. Default false.")] bool allowInputFlagMismatch = false,
+        [Description("If true, run all checks without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+    {
+        var op = operation?.Trim().ToLowerInvariant();
+        if (op is not ("replace" or "insert" or "delete"))
+            throw new ArgumentException("operation must be replace, insert or delete.");
+        var xml = op == "delete" ? null
+            : TwinCatMcp.Source.ToolFilePaths.TextOrFile(networkXml, networkXmlFile, nameof(networkXml), nameof(networkXmlFile));
+        if (op == "delete" && (networkXml is not null || networkXmlFile is not null))
+            throw new ArgumentException("delete takes no network XML.");
+        if (op != "insert" && string.IsNullOrWhiteSpace(network))
+            throw new ArgumentException($"{op} needs network: the 1-based number, or the network's title or label.");
+        var position = 0;
+        if (op == "insert" && !string.IsNullOrWhiteSpace(network) && !int.TryParse(network.Trim(), out position))
+            throw new ArgumentException("For insert, network is the number the new network gets (1 = first; 0 or omitted = append).");
+
+        var decision = safety.CheckAutomationOperation("EditPlcObjectNetwork", $"{treePath}: {op} network {network ?? "(append)"}");
+        if (!dryRun && !decision.IsAllowed)
+            return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
+
+        int? affected = null;
+        var result = await session.WritePlcObjectCodeAsync(treePath, implementation: true, body =>
+        {
+            if (!TwinCatMcp.Source.NwlNetworks.IsNwl(body))
+                throw new ArgumentException($"'{treePath}' has no FBD/LD body (it is {XaeShellSession.GraphicalLanguage(body) ?? "ST"}); networks can only be edited in FBD/LD.");
+            switch (op)
+            {
+                case "replace":
+                    affected = TwinCatMcp.Source.NwlNetworks.ResolveIndex(body, network!);
+                    return TwinCatMcp.Source.NwlNetworks.Replace(body, network!, xml!);
+                case "delete":
+                    affected = TwinCatMcp.Source.NwlNetworks.ResolveIndex(body, network!);
+                    return TwinCatMcp.Source.NwlNetworks.Delete(body, network!);
+                default:
+                    var updated = TwinCatMcp.Source.NwlNetworks.Insert(body, position, xml!);
+                    affected = position == 0 ? TwinCatMcp.Source.NwlNetworks.List(updated).Count : position;
+                    return updated;
+            }
+        }, new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch), decision.Reason, cancellationToken);
+
+        var shaped = PreviousToFile(result, treePath, "implementation", toFile: true);
+        return Serialize(new
+        {
+            shaped.Applied, shaped.Succeeded, shaped.TreePath, Operation = op, Network = affected, shaped.SafetyReason, shaped.Error,
+            shaped.Verified, shaped.StoredState, shaped.StoredLength, shaped.OnDisk, shaped.File, shaped.Attempts, shaped.Warnings, shaped.PreviousTextFile,
+        });
+    }
+
+    /// <summary>
+    /// Moves the text from before a write into a file when the new text came from a file (or was a single network):
+    /// the caller chose not to pass a large body through the conversation, so it is not sent back that way either.
+    /// </summary>
+    private static PlcCodeWriteResult PreviousToFile(PlcCodeWriteResult result, string treePath, string aspect, bool toFile)
+    {
+        if (!toFile || result.PreviousText is null || !result.Applied)
+            return toFile ? result with { PreviousText = null } : result;
+        var graphical = XaeShellSession.GraphicalLanguage(result.PreviousText) is not null;
+        try
+        {
+            var file = TwinCatMcp.Source.ToolFilePaths.WriteOutput(null, $"{treePath.Split('^')[^1]}-previous-{aspect}",
+                aspect == "declaration" ? ".txt" : graphical ? ".xml" : ".st", result.PreviousText);
+            return result with { PreviousText = null, PreviousTextFile = file };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The write itself stands; keep the previous text inline rather than lose it.
+            return result with { Warnings = [.. result.Warnings ?? [], $"The previous text could not be saved to a file ({ex.Message}); it is returned inline."] };
+        }
     }
 
     [McpServerTool, Description("Deletes a PLC object (POU/GVL/DUT/folder, with all its children) from the open project's tree. " +

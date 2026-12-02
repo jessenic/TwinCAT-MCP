@@ -44,27 +44,42 @@ public static class SourceTools
 
     [McpServerTool, Description("Reads the full declaration (and, for POUs, implementation) source text of a PLC object, identified by name or GUID, from its file on disk. " +
         "For FBD, LD, SFC and CFC bodies, ImplementationLanguage names the language and ImplementationView renders the logic as ST-like text " +
-        "(networks as statements, S=/R= for set/reset coils, CFC as calls); pass includeGraphicalXml=true for the stored XML. " +
+        "(networks as statements, S=/R= for set/reset coils, NOT for negated inputs, outputs and coils, CFC as calls); pass includeGraphicalXml=true for the stored XML. " +
+        "Large diagrams: minifyGraphicalXml=true drops the layout whitespace (about half the size), toFile=true writes declaration and implementation to files and " +
+        "returns path, size and SHA-256, listNetworks=true lists an FBD/LD body's networks and network='3' (number, title or label) returns one network only. " +
         "While an XAE session has the project open, the on-disk file can lag the IDE's unsaved state — prefer ReadPlcObjectCode there.")]
     public static string ReadPouSource(
         PlcProjectIndex index,
         [Description("The object's name (e.g. 'MAIN') or GUID (with or without braces).")] string nameOrGuid,
         [Description("Disambiguation hint when multiple objects share a name: Pou, Gvl, or Dut.")] string? kind = null,
-        [Description("For a graphical body, also return its XML in Implementation. Default false.")] bool includeGraphicalXml = false)
+        [Description("For a graphical body, also return its XML in Implementation. Default false.")] bool includeGraphicalXml = false,
+        [Description("Return graphical XML without whitespace between elements (values are untouched). Default false.")] bool minifyGraphicalXml = false,
+        [Description("FBD/LD only: return just this network (1-based number, or its title or label) in Implementation and ImplementationView.")] string? network = null,
+        [Description("FBD/LD only: also return the list of networks (number, title, label, comment, size). Default false.")] bool listNetworks = false,
+        [Description("Write Declaration and Implementation (graphical XML included) to new files instead of returning them; the result has ImplementationFile/DeclarationFile with Path, Bytes and Sha256. Default false.")] bool toFile = false,
+        [Description("With toFile: absolute path of the directory for the files (created if missing). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
+        [Description("Return ImplementationView for graphical bodies. Default true.")] bool includeView = true)
     {
         var summary = ResolveSingle(index, nameOrGuid, ParseKind(kind));
         var doc = TcPlcObjectDocument.Load(index.ResolvePath(summary));
         var graphical = doc.GetGraphicalImplementationXml();
+        var shaped = PlcCodeOutput.Shape(doc.Name, doc.GetDeclarationText(), graphical ?? doc.GetImplementationText(),
+            new CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView));
 
         var source = new PlcObjectSource(
             Name: doc.Name,
             Kind: doc.Kind,
             RelativePath: summary.RelativePath,
             Guid: doc.Guid,
-            Declaration: doc.GetDeclarationText(),
-            Implementation: graphical is null ? doc.GetImplementationText() : includeGraphicalXml ? graphical : null,
+            Declaration: shaped.Declaration,
+            Implementation: shaped.Implementation,
             ImplementationLanguage: graphical is null ? doc.GetImplementationLanguage() : GraphicalCodeRenderer.LanguageOf(graphical),
-            ImplementationView: GraphicalCodeRenderer.Render(graphical));
+            ImplementationView: shaped.ImplementationView,
+            Networks: shaped.Networks,
+            Network: shaped.Network,
+            ImplementationFile: shaped.ImplementationFile,
+            DeclarationFile: shaped.DeclarationFile,
+            ImplementationLength: shaped.ImplementationLength);
 
         return Serialize(source);
     }
@@ -117,11 +132,13 @@ public static class SourceTools
         SafetyGate safety,
         IOpenDocumentCloser openDocuments,
         [Description("The object's name or GUID.")] string nameOrGuid,
-        [Description("The complete new declaration text to write, replacing the existing block verbatim.")] string newDeclarationText,
+        [Description("The complete new declaration text to write, replacing the existing block verbatim. Give this or newDeclarationTextFile.")] string? newDeclarationText = null,
         [Description("Disambiguation hint: Pou, Gvl, or Dut.")] string? kind = null,
         [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
+        [Description("Absolute path of a text file holding the new declaration, instead of newDeclarationText.")] string? newDeclarationTextFile = null,
         CancellationToken cancellationToken = default)
-        => ApplyEdit(index, safety, openDocuments, nameOrGuid, ParseKind(kind), DeclarationEditor.Region.Declaration, newDeclarationText, dryRun, cancellationToken);
+        => ApplyEdit(index, safety, openDocuments, nameOrGuid, ParseKind(kind), DeclarationEditor.Region.Declaration,
+            ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile)), dryRun, cancellationToken);
 
     [McpServerTool, Description("Replaces the implementation body (the executable ST code) of a POU by editing its file on disk. GVLs and DUTs have no implementation and will be rejected. " +
         "While a project is open in XAE prefer write_plc_object_implementation; if this tool is used then, the file's editor tab is closed first (unsaved edits saved) " +
@@ -132,10 +149,12 @@ public static class SourceTools
         SafetyGate safety,
         IOpenDocumentCloser openDocuments,
         [Description("The POU's name or GUID.")] string nameOrGuid,
-        [Description("The complete new implementation source text to write, replacing the existing body verbatim.")] string newImplementationText,
+        [Description("The complete new implementation source text to write, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
         [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
+        [Description("Absolute path of a text file holding the new implementation, instead of newImplementationText.")] string? newImplementationTextFile = null,
         CancellationToken cancellationToken = default)
-        => ApplyEdit(index, safety, openDocuments, nameOrGuid, PlcObjectKind.Pou, DeclarationEditor.Region.Implementation, newImplementationText, dryRun, cancellationToken);
+        => ApplyEdit(index, safety, openDocuments, nameOrGuid, PlcObjectKind.Pou, DeclarationEditor.Region.Implementation,
+            ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile)), dryRun, cancellationToken);
 
     [McpServerTool, Description("Returns the project's POU/GVL/DUT objects grouped by folder, mirroring the on-disk layout of the PLC project tree. " +
         "While an XAE session is open, prefer GetProjectTree — it reflects the IDE's live tree, including unsaved structural changes.")]

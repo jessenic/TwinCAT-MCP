@@ -14,10 +14,15 @@ public sealed record PlcObjectSource(
     PlcObjectKind Kind,
     string RelativePath,
     string Guid,
-    string Declaration,
+    string? Declaration,
     string? Implementation,
     string? ImplementationLanguage,
-    string? ImplementationView = null);
+    string? ImplementationView = null,
+    IReadOnlyList<NwlNetworkInfo>? Networks = null,
+    int? Network = null,
+    CodeFileInfo? ImplementationFile = null,
+    CodeFileInfo? DeclarationFile = null,
+    int? ImplementationLength = null);
 
 public sealed record SearchHit(
     string Name,

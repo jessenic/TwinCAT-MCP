@@ -33,6 +33,20 @@ Everything else mutating is **not gated** by this policy: file-based source edit
 server exists to provide (especially source edits) — gating them would defeat the purpose.
 They are still **recorded** to the audit log.
 
+What the PLC code tools do beyond the change itself:
+
+- `create_plc_object`, `write_plc_object_*` and `edit_plc_object_network` save the file
+  of the object they touch (only that file's documents), so the change is on disk at
+  once and unsaved edits a user made to the same file in XAE are saved with it. Each
+  write is read back and reported as failed when the object does not hold the text.
+- `close_project` does not discard unsaved work unless `discardUnsaved=true` is passed.
+- File parameters: input files (`...TextFile`, `networkXmlFile`) are only read, must be
+  absolute paths of at most 16 MB and may not lie in a TwinCAT or Windows system folder.
+  Output files (`toFile=true`, the previous text of a large write) are new `.xml`/`.st`/
+  `.txt` files in the given directory or `%TEMP%\TwinCatMcp\plc-code`; nothing is
+  overwritten.
+- A modal dialog in XAE is reported with its title and never answered.
+
 > Removal note: the old `SafeMode`, `WritableSymbolPatterns`, `WritableSourcePathPatterns`,
 > `AllowedStateTransitions`, `AlwaysConfirmStateTransitions`, and
 > `AlwaysConfirmAutomationOperations` options are gone. Existing config keys under

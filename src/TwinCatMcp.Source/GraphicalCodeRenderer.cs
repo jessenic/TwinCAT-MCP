@@ -124,6 +124,7 @@ public static class GraphicalCodeRenderer
     private sealed class NwlWriter(StringBuilder output)
     {
         private readonly Dictionary<string, string> _demux = [];
+        private readonly List<string> _notes = [];
 
         public void Write(XElement root)
         {
@@ -144,6 +145,9 @@ public static class GraphicalCodeRenderer
                 _demux.Clear();
                 foreach (var item in List(network, "NetworkItems").Where(e => e.Name == "o"))
                     WriteItem(item);
+                foreach (var note in _notes)
+                    output.AppendLine(note);
+                _notes.Clear();
             }
 
             if (number == 0)
@@ -262,6 +266,8 @@ public static class GraphicalCodeRenderer
             var instance = Val(Obj(box, "Instance"), "Operand");
             var inputNames = List(Obj(box, "InputParam"), "Names").Select(e => e.Value).ToList();
             var outputNames = List(Obj(box, "OutputParam"), "Names").Select(e => e.Value).ToList();
+            // Per-input negations: a list parallel to InputItems (null when no input of the box is negated that way;
+            // a negated plain operand carries the bit on the operand itself).
             var inputFlags = List(box, "InputFlags").Select(f => int.TryParse(Val(f, "Flags"), out var v) ? v : 0).ToList();
 
             var args = new List<string?>();
@@ -274,6 +280,8 @@ public static class GraphicalCodeRenderer
                 args.Add(value);
                 index++;
             }
+            if (inputFlags.Count > 0 && inputFlags.Count != index)
+                _notes.Add($"(* WARNING: box {boxType} has {index} input(s) but {inputFlags.Count} InputFlags entries; the negations shown may not match the diagram *)");
 
             // EN boxes: the first input is the enable condition (named EN), and ENO is the first output.
             string? enable = null;
@@ -354,6 +362,12 @@ public static class GraphicalCodeRenderer
             {
                 pre.AddRange(statements);
             }
+
+            // The box's own Flags bit 1 negates the output that continues the network: a negated connection
+            // between two boxes is stored on the inner box (a PLCopen export shows it as Out1 negated="true"),
+            // not in the outer box's InputFlags.
+            if (main is not null && (FlagsOf(box) & 1) != 0)
+                main = $"NOT ({main})";
             return main;
         }
 

@@ -99,7 +99,7 @@ public static class ConfigurationTools
 
     [McpServerTool, Description("Runs TwinCAT.CheckVariableLinks with the selected TwinCAT project focused. Reports command invocation, not a validation verdict; inspect build/errors afterwards. Audited; dryRun checks policy only.")]
     public static Task<string> CheckXaeVariableLinks(XaeShellSession session, SafetyGate safety, bool dryRun = false, CancellationToken cancellationToken = default)
-        => Mutate(safety, "CheckXaeVariableLinks", "selected project", dryRun, () => session.RunMappingCommandAsync(true, cancellationToken));
+        => Mutate(safety, "CheckXaeVariableLinks", "selected project", dryRun, () => session.RunMappingCommandAsync(true, cancellationToken), changesProject: false);
 
     [McpServerTool, Description("Creates a real-time task under TIRT, with or without process image. Does not change the running target. Save afterwards. Audited; dryRun checks policy only.")]
     public static Task<string> CreateRealtimeTask(XaeShellSession session, SafetyGate safety, string name, bool withImage = true, bool dryRun = false, CancellationToken cancellationToken = default)
@@ -158,7 +158,8 @@ public static class ConfigurationTools
     public static Task<string> SetPlcLibraryParameter(XaeShellSession session, SafetyGate safety, string plcName, string libraryItemName, string parameterName, string value, bool dryRun = false, CancellationToken cancellationToken = default)
         => Mutate(safety, "SetPlcLibraryParameter", plcName + ":" + libraryItemName + ":" + parameterName, dryRun, () => session.SetPlcLibraryParameterAsync(plcName, libraryItemName, parameterName, value, cancellationToken));
 
-    private static async Task<string> Mutate<T>(SafetyGate safety, string operation, string subject, bool dryRun, Func<Task<T>> run, SafetyDecision? denial = null)
+    private static async Task<string> Mutate<T>(SafetyGate safety, string operation, string subject, bool dryRun, Func<Task<T>> run, SafetyDecision? denial = null,
+        bool changesProject = true)
     {
         var decision = denial ?? safety.CheckAutomationOperation(operation, subject);
         if (!decision.IsAllowed || dryRun)
@@ -171,8 +172,10 @@ public static class ConfigurationTools
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            // A multi-step COM operation may already have applied part of the requested change.
-            return JsonSerializer.Serialize(new ConfigurationOperationResult(false, false, false, decision.Reason, null, ex.Message, MayHaveApplied: true));
+            // A multi-step COM operation may already have applied part of the requested change. Not so for a check
+            // that changes nothing, nor when the operation failed in a read-only step before its first change.
+            return JsonSerializer.Serialize(new ConfigurationOperationResult(false, false, false, decision.Reason, null, ex.Message,
+                MayHaveApplied: changesProject && ex is not NothingAppliedException));
         }
     }
 }
