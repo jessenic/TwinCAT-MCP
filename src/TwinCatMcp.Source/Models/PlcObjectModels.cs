@@ -33,9 +33,12 @@ public sealed record SearchHit(
     string Snippet);
 
 /// <summary>Result of a (possibly dry-run) edit to a PLC object's declaration or implementation text.</summary>
+/// <param name="Verified">After a write: the file was read again and holds the new text. False with <paramref name="Error"/> when it does not.</param>
 public sealed record EditResult(
     bool Changed,
     bool Applied,
     string RelativePath,
     string? DiffPreview,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    bool? Verified = null,
+    string? Error = null);

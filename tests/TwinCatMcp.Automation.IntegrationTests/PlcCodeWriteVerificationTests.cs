@@ -16,10 +16,12 @@ public sealed class WrittenObjectTrackerTests
     private const string Action = "TIPC^Plc1^Plc1 Project^PRG_Main^ActSafety";
     private const string Body = "bQ := bA;\r\n";
 
-    private static WrittenObjectTracker Tracker(string? file = @"C:\scratch\PRG_Main.TcPOU")
+    private const string Before = "bQ := FALSE;";
+
+    private static WrittenObjectTracker Tracker(string? file = @"C:\scratch\PRG_Main.TcPOU", string? previous = Before)
     {
         var tracker = new WrittenObjectTracker();
-        tracker.Record(Action, implementation: true, Body, file, ["PRG_Main", "ActSafety"]);
+        tracker.Record(Action, implementation: true, Body, file, ["PRG_Main", "ActSafety"], previous);
         return tracker;
     }
 
@@ -28,14 +30,15 @@ public sealed class WrittenObjectTrackerTests
     {
         var tracker = Tracker();
         Assert.Empty(tracker.Check(_ => "bQ := bA;", _ => "bQ := bA;\n"));
-        Assert.Empty(tracker.Check(_ => Body, null));
+        Assert.Empty(tracker.Check(_ => Body, null, acknowledge: true));
         Assert.Equal(1, tracker.Count);
     }
 
     [Fact]
-    public void A_body_that_became_empty_in_the_IDE_is_loud_and_stays_reported()
+    public void A_body_that_became_empty_in_the_IDE_is_loud_every_time_until_a_save_acknowledges_it()
     {
         var tracker = Tracker();
+        // build_project looks (twice here): nothing is used up.
         for (var round = 0; round < 2; round++)
         {
             var finding = Assert.Single(tracker.Check(_ => "", _ => ""));
@@ -45,18 +48,43 @@ public sealed class WrittenObjectTrackerTests
             Assert.Contains(Action, finding.Message);
         }
 
-        // Once the text is back the object is fine again.
-        Assert.Empty(tracker.Check(_ => Body, _ => Body));
+        // save_project reports it once more and takes the empty body as the new state: a body somebody emptied
+        // on purpose does not fail every later save.
+        Assert.True(Assert.Single(tracker.Check(_ => "", _ => "", acknowledge: true)).Loud);
+        Assert.Empty(tracker.Check(_ => "", _ => "", acknowledge: true));
     }
 
     [Fact]
-    public void A_changed_body_is_a_warning_once_and_becomes_the_new_reference()
+    public void A_body_that_reverted_to_the_text_from_before_the_write_is_loud()
+    {
+        // An edit of an existing action that went back to its previous, non-empty text.
+        var finding = Assert.Single(Tracker().Check(_ => Before, _ => Before, acknowledge: true));
+        Assert.Equal((true, "IDE", "reverted"), (finding.Loud, finding.Where, finding.State));
+        Assert.Contains("BEFORE", finding.Message);
+    }
+
+    [Fact]
+    public void A_reverted_body_still_fails_the_save_after_a_build_has_looked_at_it()
+    {
+        var tracker = Tracker();
+        Assert.True(Assert.Single(tracker.Check(_ => Before, _ => Before)).Loud);                     // build_project
+        Assert.True(Assert.Single(tracker.Check(_ => Before, _ => Before, acknowledge: true)).Loud);  // save_project
+        Assert.Empty(tracker.Check(_ => Before, _ => Before, acknowledge: true));                     // reported once by a save
+    }
+
+    [Fact]
+    public void A_body_changed_to_other_text_is_a_warning_and_a_save_takes_it_as_the_new_reference()
     {
         var tracker = Tracker();
         var finding = Assert.Single(tracker.Check(_ => "bQ := bB;", null));
         Assert.False(finding.Loud);
         Assert.Equal("different", finding.State);
+        Assert.Single(tracker.Check(_ => "bQ := bB;", null));                                          // not acknowledged yet
+        Assert.Single(tracker.Check(_ => "bQ := bB;", _ => "bQ := bB;", acknowledge: true));
         Assert.Empty(tracker.Check(_ => "bQ := bB;", _ => "bQ := bB;"));
+
+        // Without a known previous text, the old text coming back is only "different".
+        Assert.False(Assert.Single(Tracker(previous: null).Check(_ => Before, null)).Loud);
     }
 
     [Fact]
@@ -71,21 +99,28 @@ public sealed class WrittenObjectTrackerTests
 
         var missing = Assert.Single(Tracker().Check(_ => Body, _ => null));
         Assert.Equal((true, "disk", "missing"), (missing.Loud, missing.Where, missing.State));
-
-        // Without a known file only the IDE is compared.
-        Assert.Empty(Tracker(file: null).Check(_ => Body, _ => ""));
     }
 
     [Fact]
-    public void A_deleted_object_is_reported_once_and_forgotten()
+    public void An_object_whose_file_is_unknown_is_named_when_the_disk_is_checked()
+    {
+        var unknown = Assert.Single(Tracker(file: null).Check(_ => Body, _ => ""));
+        Assert.Equal((false, "disk", "unknown"), (unknown.Loud, unknown.Where, unknown.State));
+        Assert.Empty(Tracker(file: null).Check(_ => Body, null));
+    }
+
+    [Fact]
+    public void A_written_object_that_vanished_is_loud_and_forgotten_by_the_save()
     {
         var tracker = Tracker();
-        var finding = Assert.Single(tracker.Check(_ => null, null));
-        Assert.Equal((false, "missing"), (finding.Loud, finding.State));
+        var atBuild = Assert.Single(tracker.Check(_ => null, null));
+        Assert.Equal((true, "missing"), (atBuild.Loud, atBuild.State));
+        Assert.Equal(1, tracker.Count);
+
+        Assert.True(Assert.Single(tracker.Check(_ => null, _ => null, acknowledge: true)).Loud);
         Assert.Equal(0, tracker.Count);
         Assert.Empty(tracker.Check(_ => null, null));
     }
-
     [Fact]
     public void Entries_are_keyed_by_path_and_aspect_and_forgotten_with_their_parent()
     {
@@ -126,6 +161,78 @@ public sealed class PlcCodeSessionLogicTests
     [InlineData(@"C:\scratch\Other\PRG_Main.TcPOU;PRG_Main.ActSafety", false)]
     public void A_document_belongs_to_a_file_by_its_path_in_front_of_the_member_suffix(string documentName, bool expected)
         => Assert.Equal(expected, XaeShellSession.DocumentBelongsTo(documentName, @"C:\scratch\Plc1\PRG_Main.TcPOU"));
+
+    [Theory]
+    [InlineData(true, "match")]      // a normal write
+    [InlineData(true, "unknown")]    // set, but the read-back failed
+    [InlineData(false, null)]        // a dry run
+    public void The_text_from_before_a_write_is_kept_as_a_file_whatever_the_outcome(bool applied, string? state)
+    {
+        var result = new PlcCodeWriteResult(applied, Succeeded: state != "unknown", "TIPC^Plc1^Plc1 Project^PRG_Main^ActSafety", "bQ := FALSE;", "test",
+            Error: state == "unknown" ? "verifying it failed" : null, StoredState: state);
+
+        var shaped = AutomationTools.PreviousToFile(result, result.TreePath, "implementation", toFile: true);
+        try
+        {
+            Assert.Null(shaped.PreviousText);
+            Assert.NotNull(shaped.PreviousTextFile);
+            Assert.Equal("bQ := FALSE;", File.ReadAllText(shaped.PreviousTextFile!.Path));
+        }
+        finally
+        {
+            if (shaped.PreviousTextFile is { } file) File.Delete(file.Path);
+        }
+
+        // Inline callers get it inline; a refusal has no previous text and gets no file.
+        Assert.Equal("bQ := FALSE;", AutomationTools.PreviousToFile(result, result.TreePath, "implementation", toFile: false).PreviousText);
+        var refused = AutomationTools.PreviousToFile(result with { PreviousText = null }, result.TreePath, "implementation", toFile: true);
+        Assert.Null(refused.PreviousTextFile);
+    }
+
+    private const int Pou = PlcObjectKinds.FunctionBlock, Folder = PlcObjectKinds.Folder, Method = PlcObjectKinds.Method,
+        Property = PlcObjectKinds.Property, Getter = PlcObjectKinds.PropertyGet, Act = PlcObjectKinds.Action;
+
+    /// <summary>The names that address an object in its file, derived from the tree (item first, then parents).</summary>
+    [Fact]
+    public void File_element_names_skip_folders_inside_a_pou()
+    {
+        // A POU in a project folder is the file's own element.
+        Assert.Equal(("FB_Latch", 0), Names(("FB_Latch", Pou)));
+        // A member directly under its POU.
+        Assert.Equal(("PRG_Main/ActSafety", 1), Names(("ActSafety", Act), ("PRG_Main", Pou)));
+        // A method in a folder of the function block: the file stores it as a child of the POU (FolderPath attribute).
+        Assert.Equal(("FB_Latch/DoIt", 2), Names(("DoIt", Method), ("Helpers", Folder), ("FB_Latch", Pou)));
+        // Nested folders, and a property accessor inside one.
+        Assert.Equal(("FB_Latch/Value/Get", 4),
+            Names(("Get", Getter), ("Value", Property), ("Inner", Folder), ("Helpers", Folder), ("FB_Latch", Pou)));
+
+        static (string, int) Names(params (string Name, int ItemType)[] chain)
+        {
+            var (names, owner) = XaeShellSession.FileElementNames(chain);
+            return (string.Join('/', names), owner);
+        }
+    }
+
+    [Fact]
+    public void A_member_in_a_pou_folder_is_found_in_the_file_by_those_names()
+    {
+        const string file = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <TcPlcObject Version="1.1.0.1">
+              <POU Name="FB_Latch" Id="{11111111-1111-1111-1111-111111111111}" SpecialFunc="None">
+                <Declaration><![CDATA[FUNCTION_BLOCK FB_Latch]]></Declaration>
+                <Implementation><ST><![CDATA[]]></ST></Implementation>
+                <Folder Name="Helpers" Id="{22222222-2222-2222-2222-222222222222}" />
+                <Method Name="DoIt" Id="{33333333-3333-3333-3333-333333333333}" FolderPath="Helpers\">
+                  <Declaration><![CDATA[METHOD DoIt]]></Declaration>
+                  <Implementation><ST><![CDATA[bQ := bA;]]></ST></Implementation>
+                </Method>
+              </POU>
+            </TcPlcObject>
+            """;
+        var (names, _) = XaeShellSession.FileElementNames([("DoIt", Method), ("Helpers", Folder), ("FB_Latch", Pou)]);
+        Assert.Equal("bQ := bA;", PlcObjectFile.FindInText(file, names)?.Implementation);
+    }
 
     [Fact]
     public async Task A_failed_variable_link_check_never_claims_a_possible_change()
@@ -180,7 +287,9 @@ public sealed class PlcCodeWriteSequenceE2eTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        _session = new XaeShellSession(_dispatcher, Options.Create(new AutomationOptions { ShowIde = false }), NullLogger<XaeShellSession>.Instance);
+        // TWINCAT_E2E_PROGID picks the shell (TcXaeShell.DTE.15.0 = 32-bit, 17.0 = 64-bit); default: the newest one.
+        _session = new XaeShellSession(_dispatcher, Options.Create(new AutomationOptions { ShowIde = false, DteProgId = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROGID") }),
+            NullLogger<XaeShellSession>.Instance);
         return Task.CompletedTask;
     }
 
@@ -288,6 +397,125 @@ public sealed class PlcCodeWriteSequenceE2eTests : IAsyncLifetime
             var disk = PlcObjectFile.Find(file, ["PRG_Main", "ActSafety"]);
             Assert.True(disk is not null, $"{when}: the action is not in '{file}'.");
             Assert.True(PlcCodeComparison.Same(StBody, disk!.Implementation), $"{when}: the file holds {disk.Implementation?.Length ?? 0} characters instead of the written body.");
+        }
+    }
+
+    /// <summary>
+    /// Members kept in a folder inside a function block: the tree has the folder as a level, the file does not
+    /// (FolderPath attribute). ST and graphical writes to such members, and a graphical write to a sibling, must
+    /// find them in the file; a minified network put into a laid-out body must be stored as the same model.
+    /// </summary>
+    [XaeScratchE2eFact]
+    public async Task Members_in_a_folder_of_a_function_block_are_written_verified_and_protected()
+    {
+        var session = _session!;
+        var none = CancellationToken.None;
+        var solution = Path.Combine(_scratch, "Scratch.sln");
+        Directory.CreateDirectory(_scratch);
+
+        Assert.True((await Step(session.CreateXaeSolutionAsync(solution, none), "creating the solution")).Open);
+        await Step(session.AddTwinCatProjectAsync("Scratch", TwinCatProjectTemplate(), none), "adding the TwinCAT project");
+        await Step(session.AddPlcProjectAsync("Plc1", "Standard PLC Template", none), "adding the PLC project");
+        const string root = "TIPC^Plc1^Plc1 Project";
+        const string block = root + "^FB_Latch";
+        const string folder = block + "^Helpers";
+        const string method = folder + "^DoIt";
+        const string fbdMethod = folder + "^DoFbd";
+        const string action = block + "^ActFbd";
+        const string body = "bQ := bA AND NOT bB;\r\n";
+
+        var pou = await session.CreatePlcObjectAsync(root, "FB_Latch", "FunctionBlock", new PlcObjectCreateOptions(Language: "ST"), "e2e", none);
+        Assert.True(pou.Succeeded, pou.Error);
+        var file = pou.File!;
+        var declared = await session.WritePlcObjectCodeAsync(block, implementation: false,
+            "FUNCTION_BLOCK FB_Latch\r\nVAR\r\n\tbA : BOOL;\r\n\tbB : BOOL;\r\n\tbQ : BOOL;\r\nEND_VAR\r\n", dryRun: false, "e2e", none);
+        Assert.True(declared.Succeeded, declared.Error);
+
+        var helpers = await session.CreatePlcObjectAsync(block, "Helpers", "Folder", new PlcObjectCreateOptions(), "e2e", none);
+        Assert.True(helpers.Succeeded, helpers.Error);
+        var tree = await session.GetProjectTreeAsync(block, 3, none);
+        _output.WriteLine("tree: " + JsonSerializer.Serialize(tree));
+
+        var created = await session.CreatePlcObjectAsync(folder, "DoIt", "Method", new PlcObjectCreateOptions(Language: "ST"), "e2e", none);
+        _output.WriteLine($"create in folder: guid={created.Guid} file={created.File} warnings={string.Join(" | ", created.Warnings ?? [])}");
+        Assert.True(created.Succeeded, created.Error);
+        Assert.Equal(file, created.File, ignoreCase: true);
+        Assert.Equal(PlcObjectFile.Find(file, ["FB_Latch", "DoIt"])?.Id, created.Guid);
+        Assert.False(string.IsNullOrEmpty(created.Guid), "A method created in a folder reports its GUID.");
+
+        // An ST write to the member in the folder: verified in the IDE and found in the file.
+        var written = await session.WritePlcObjectCodeAsync(method, implementation: true, body, dryRun: false, "e2e", none);
+        _output.WriteLine($"st write in folder: state={written.StoredState} onDisk={written.OnDisk} warnings={string.Join(" | ", written.Warnings ?? [])}");
+        Assert.True(written.Succeeded && written.Verified, written.Error);
+        Assert.True(written.OnDisk);
+        Assert.Null(written.Warnings);
+        AssertMethodOnDisk("after the write");
+
+        // A graphical member in the same folder, and a graphical action beside the folder.
+        foreach (var (parent, name, kind) in new[] { (folder, "DoFbd", "Method"), (block, "ActFbd", "Action") })
+        {
+            var fbd = await session.CreatePlcObjectAsync(parent, name, kind, new PlcObjectCreateOptions(Language: "FBD"), "e2e", none);
+            Assert.True(fbd.Succeeded, fbd.Error);
+            Assert.Equal(PlcObjectFile.Find(file, ["FB_Latch", name])?.Id, fbd.Guid);
+        }
+
+        // Graphical write to the member in the folder (this was refused: the folder counted as "not in the file").
+        var before = (await session.ReadPlcObjectCodeAsync(fbdMethod, none)).Implementation!;
+        var inFolder = await session.WritePlcObjectCodeAsync(fbdMethod, implementation: true,
+            before.Replace("<v n=\"NetworkListComment\">\"\"</v>", "<v n=\"NetworkListComment\">\"e2e\"</v>"), dryRun: false, "e2e", none);
+        _output.WriteLine($"fbd write in folder: state={inFolder.StoredState} onDisk={inFolder.OnDisk} error={inFolder.Error} warnings={string.Join(" | ", inFolder.Warnings ?? [])}");
+        Assert.True(inFolder.Succeeded && inFolder.Verified, inFolder.Error);
+        Assert.True(inFolder.OnDisk);
+        await AssertMethodAsync("after the graphical write in the folder");
+
+        // Graphical write to the sibling action: a network without any layout (a minified copy of the stored one,
+        // with its own Id and a title) goes into the laid-out body XAE stores. It is given line breaks element by
+        // element and must come back as the same model; the method in the folder is snapshotted and keeps its text.
+        var actionBody = (await session.ReadPlcObjectCodeAsync(action, none)).Implementation!;
+        var network = NwlNetworks.Get(actionBody, "1", minify: true)
+            .Replace("<v n=\"Id\">1L</v>", "<v n=\"Id\">2L</v>").Replace("<v n=\"Title\">\"\"</v>", "<v n=\"Title\">\"e2e\"</v>");
+        Assert.DoesNotContain("\n", network);
+        var mixed = NwlNetworks.Insert(actionBody, 0, network);
+        var sibling = await session.WritePlcObjectCodeAsync(action, implementation: true, mixed, dryRun: false, "e2e", none);
+        _output.WriteLine($"mixed-layout fbd write: state={sibling.StoredState} onDisk={sibling.OnDisk} error={sibling.Error} warnings={string.Join(" | ", sibling.Warnings ?? [])}");
+        Assert.True(sibling.Succeeded && sibling.Verified, sibling.Error);
+        var stored = (await session.ReadPlcObjectCodeAsync(action, none)).Implementation!;
+        Assert.True(GraphicalXml.SameModel(mixed, stored), "XAE stores the body with the minified network as the same model.");
+        var storedNetwork = NwlNetworks.Get(stored, "e2e");
+        _output.WriteLine($"stored as written: {NwlNetworks.Get(GraphicalXml.PrepareForWrite(mixed), "e2e") == storedNetwork}; stored network: {storedNetwork}");
+        Assert.Contains("<l2 n=\"ILLines\" />", storedNetwork);
+        Assert.Contains("\n", storedNetwork);        await AssertMethodAsync("after the sibling graphical write");
+
+        var build = await session.BuildAsync(null, none);
+        _output.WriteLine($"build: succeeded={build.Succeeded} errors={build.ErrorCount} {string.Join(" | ", build.Errors.Select(e => e.Description))}");
+        Assert.Null(build.WrittenObjectWarnings);
+
+        // Created objects are not in the project file until a save: the close is refused, then allowed.
+        var refused = await session.CloseProjectAsync(discardUnsaved: false, none);
+        Assert.True(refused.Open);
+        Assert.Contains(refused.Unsaved!, u => u.Contains("created") && u.Contains("DoIt"));
+
+        var save = await session.SaveAllAsync("e2e", none);
+        Assert.True(save.Succeeded, save.Error);
+        Assert.Null(save.Warnings);
+        var closed = await session.CloseProjectAsync(discardUnsaved: false, none);
+        Assert.False(closed.Open, $"{closed.Error} {string.Join(" | ", closed.Unsaved ?? [])}");
+        AssertMethodOnDisk("after the close");
+        Assert.Contains("FolderPath=\"Helpers\\\"", File.ReadAllText(file));
+
+        async Task AssertMethodAsync(string when)
+        {
+            var ide = await session.ReadPlcObjectCodeAsync(method, none);
+            Assert.True(ide.Succeeded, $"{when}: {ide.Error}");
+            Assert.True(PlcCodeComparison.Same(body, ide.Implementation), $"{when}: the IDE holds {ide.Implementation?.Length ?? 0} characters instead of the written body.");
+            AssertMethodOnDisk(when);
+        }
+
+        void AssertMethodOnDisk(string when)
+        {
+            var disk = PlcObjectFile.Find(file, ["FB_Latch", "DoIt"]);
+            Assert.True(disk is not null, $"{when}: the method is not in '{file}'.");
+            Assert.True(PlcCodeComparison.Same(body, disk!.Implementation), $"{when}: the file holds {disk.Implementation?.Length ?? 0} characters instead of the written body.");
         }
     }
 

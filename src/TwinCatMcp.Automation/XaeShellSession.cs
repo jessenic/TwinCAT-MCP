@@ -165,6 +165,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
             ReleaseComObject(ref _sysManager);
             _openProjectPath = current;
             _written.Clear();
+            _unsavedTreeChanges.Clear();
             if (current is not null)
                 ProjectOpened?.Invoke(Path.GetFullPath(current));
         }
@@ -256,6 +257,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
             RetryIfComBusy(() => dte.Solution.Open(path));
             _openProjectPath = path;
             _written.Clear();
+            _unsavedTreeChanges.Clear();
             _selectedTwinCatProject = null;
             ReleaseComObject(ref _sysManager); // re-resolved lazily for the new project
 
@@ -291,23 +293,38 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
             if (_dte is not { } dte)
                 return null;
             var full = Path.GetFullPath(path);
+            // Every document of the file: its editor tab and the hidden per-member documents
+            // ("<file>;<POU>.<member>") an Automation Interface write leaves open. One that stayed open would keep
+            // the old text and could be written over the file later.
+            var closed = 0;
+            var savedFirst = 0;
             var documents = RetryIfComBusy(() => dte.Documents);
             var count = (int)RetryIfComBusy(() => (int)documents.Count);
             for (var i = count; i >= 1; i--)
             {
                 var index = i;
-                var document = RetryIfComBusy(() => documents.Item(index));
-                var name = TryGetString(() => (string)document.FullName);
-                if (string.IsNullOrEmpty(name) || !SameDocument(name, full))
+                dynamic document;
+                string? name;
+                try
+                {
+                    document = RetryIfComBusy(() => documents.Item(index));
+                    name = TryGetString(() => (string)document.FullName);
+                }
+                catch (Exception ex) when (!IsComBusy(ex)) { continue; } // closing one document can close others
+                if (string.IsNullOrEmpty(name) || !DocumentBelongsTo(name, full))
                     continue;
                 var saved = RetryIfComBusy(() => (bool)document.Saved);
                 // vsSaveChanges: 1 = Yes, 2 = No. Unsaved edits are saved so the tool's change applies on top of them.
                 RetryIfComBusy(() => { document.Close(saved ? 2 : 1); });
-                return saved
-                    ? $"Closed '{Path.GetFileName(full)}' in XAE before writing it."
-                    : $"Saved and closed '{Path.GetFileName(full)}' in XAE before writing it (its unsaved edits are kept).";
+                closed++;
+                if (!saved) savedFirst++;
             }
-            return null;
+            if (closed == 0)
+                return null;
+            var what = closed == 1 ? $"'{Path.GetFileName(full)}'" : $"{closed} documents of '{Path.GetFileName(full)}'";
+            return savedFirst == 0
+                ? $"Closed {what} in XAE before writing it."
+                : $"Saved and closed {what} in XAE before writing it (unsaved edits are kept).";
         });
     }
 
@@ -316,8 +333,13 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
         {
             var result = RunBuildOperation(build: true, configuration);
             // A build saves the project; objects this session wrote must still hold their text, in the IDE and on disk.
-            var findings = CheckWrittenObjects(disk: true, repair: false);
-            return findings.Count == 0 ? result : result with { WrittenObjectWarnings = findings.Select(f => f.Message).ToList() };
+            // The check only looks: save_project reports the same findings again and fails on the loud ones.
+            var findings = CheckWrittenObjects(disk: true, repair: false, acknowledge: false);
+            return findings.Count == 0 ? result : result with
+            {
+                WrittenObjectWarnings = findings.Select(f => f.Message).ToList(),
+                WrittenCodeLost = findings.Any(f => f.Loud) ? true : null,
+            };
         });
 
     public Task<BuildResult> CleanAsync(string? configuration, CancellationToken ct) =>
@@ -537,6 +559,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
                 var itemName = (string)ComGet(item, "Name")!;
                 ComInvoke(parent, "DeleteChild", itemName);
                 _written.Forget(treePath);
+                NoteTreeChange($"deleted {treePath}");
                 return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason, $"Deleted '{treePath}'.");
             }
             catch (Exception ex)
@@ -559,6 +582,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
                 var (projectPath, _) = SplitPlcProjectPath(parentTreePath);
                 var iecProject = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", projectPath)!;
                 ComInvoke(iecProject, "PlcOpenImport", exportFilePath, 0, "", true);
+                NoteTreeChange($"imported {Path.GetFileName(exportFilePath)} into {projectPath}");
                 return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason,
                     $"Imported '{exportFilePath}' into PLC project '{projectPath}' (objects land at the paths recorded in the file).");
             }
@@ -903,17 +927,20 @@ catch (Exception ex)
         // already confirmed OperatingSystem.IsWindows(), so the platform-compatibility warnings below are
         // false positives (covers DiscoverDteProgId's registry access and Type.GetTypeFromProgID).
 #pragma warning disable CA1416
-        var progId = DiscoverDteProgId()
+        var configured = string.IsNullOrWhiteSpace(_options.DteProgId) ? null : _options.DteProgId.Trim();
+        if (configured is not null && !configured.StartsWith("TcXaeShell.DTE.", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Automation:DteProgId '{configured}' is not an XAE Shell ProgID (TcXaeShell.DTE.<version>).");
+        var progId = configured ?? DiscoverDteProgId()
             ?? throw new InvalidOperationException(
                 "No 'TcXaeShell.DTE.<version>' COM ProgID is registered on this machine — " +
                 "is the TwinCAT XAE Shell installed here? (Automation requires a local install; " +
                 "see HKEY_CLASSES_ROOT for 'TcXaeShell.DTE.*' entries to confirm.)");
 
-        _logger.LogInformation("Creating XAE Shell DTE instance via auto-detected ProgID '{ProgId}'.", progId);
+        _logger.LogInformation("Creating XAE Shell DTE instance via {Source} ProgID '{ProgId}'.", configured is null ? "auto-detected" : "configured", progId);
         // The process this server launches is the only one it may ever terminate (TerminateOwnedXaeAsync).
         var existing = System.Diagnostics.Process.GetProcessesByName("TcXaeShell").Select(p => p.Id).ToHashSet();
         var type = Type.GetTypeFromProgID(progId)
-            ?? throw new InvalidOperationException($"Auto-detected COM ProgID '{progId}' resolved during discovery but not on re-lookup — this shouldn't happen.");
+            ?? throw new InvalidOperationException($"COM ProgID '{progId}' is not registered on this machine.");
         dynamic dte = Activator.CreateInstance(type)
             ?? throw new InvalidOperationException($"Activator.CreateInstance returned null for ProgID '{progId}'.");
 #pragma warning restore CA1416
@@ -1546,6 +1573,7 @@ catch (Exception ex)
             _selectedTwinCatProject = null;
             _openProjectPath = null;
             _written.Clear();
+            _unsavedTreeChanges.Clear();
         }
     }
 

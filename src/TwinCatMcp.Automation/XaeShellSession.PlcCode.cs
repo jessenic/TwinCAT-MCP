@@ -103,6 +103,7 @@ public sealed partial class XaeShellSession
                             : $"The object's element was not found in '{location.FilePath}', so no Id can be reported yet. Run save_project.");
                 }
 
+                NoteTreeChange($"created {newTreePath}");
                 return new PlcObjectCreationResult(Applied: true, Succeeded: true, newTreePath, guid, safetyReason, Error: null,
                     Kind: PlcObjectKinds.Describe(subType), Children: children.Count > 0 ? children : null, File: file,
                     Warnings: warnings.Count > 0 ? warnings : null);
@@ -137,14 +138,19 @@ public sealed partial class XaeShellSession
         var aspect = implementation ? "implementation" : "declaration";
         var warnings = new List<string>();
         string? previous = null;
-        var set = false;
+        var attempted = false;  // the setter was called: XAE may have reloaded the file even if it threw
+        var set = false;        // the setter returned
+        object? sysManager = null;
+        PlcFileLocation? location = null;
+        List<MemberSnapshot>? snapshot = null;
+        var restored = false;
 
         PlcCodeWriteResult Refuse(string error) =>
             new(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, error, Warnings: warnings.Count > 0 ? warnings : null);
 
         try
         {
-            var sysManager = GetOrCreateSysManager();
+            sysManager = GetOrCreateSysManager();
             var item = ComInvoke(sysManager, "LookupTreeItem", treePath)!;
             previous = ReadAspect(item, implementation);
             if (previous is null)
@@ -192,6 +198,7 @@ public sealed partial class XaeShellSession
                                           "Nothing was written. Pass allowInputFlagMismatch=true only if this is intended.");
                         warnings.AddRange(introduced.Select(i => "Accepted as requested (allowInputFlagMismatch): " + i.Message));
                         warnings.AddRange(existing.Select(i => "Already in the stored body: " + i.Message));
+                        warnings.AddRange(NwlNetworks.NewDuplicateIds(previous, newText).Take(10));
                     }
                     textToSet = GraphicalXml.PrepareForWrite(newText);
                 }
@@ -202,8 +209,16 @@ public sealed partial class XaeShellSession
                     StoredLength: previous.Length, Warnings: warnings.Count > 0 ? warnings : null);
 
             // ---- before the write: nothing of this file may be pending in the IDE only ----
-            var location = TryLocate(item);
-            List<MemberSnapshot>? snapshot = null;
+            location = TryLocate(item);
+            if (location is null)
+            {
+                // Without the file nothing below can protect the text: this is the unverified write that lost code.
+                if (graphical)
+                    return Refuse($"The file that stores '{treePath}' could not be determined, so its documents cannot be saved and the other members of its POU cannot be " +
+                                  "protected while XAE reloads the file for a graphical write. Run save_project and retry. Nothing was written.");
+                warnings.Add($"The file that stores '{treePath}' could not be determined: its documents were not saved and the file was not checked (OnDisk is null). " +
+                             "The text is in the IDE only as far as this tool can tell; run save_project and read the object back before a graphical write in the same POU, a build or a close.");
+            }
             if (location is not null)
             {
                 var unsaved = SaveDocumentsOf(location.FilePath);
@@ -234,6 +249,7 @@ public sealed partial class XaeShellSession
             while (true)
             {
                 attempts++;
+                attempted = true;
                 WriteAspect(item, implementation, textToSet);
                 set = true;
                 if (location is not null)
@@ -253,7 +269,10 @@ public sealed partial class XaeShellSession
             // ---- a graphical write reloads the file: every other member must still be what it was ----
             var lost = new List<string>();
             if (snapshot is not null)
+            {
+                restored = true;
                 RestoreMembers(sysManager, location!, snapshot, treePath, implementation, warnings, lost);
+            }
 
             // ---- the file ----
             bool? onDisk = null;
@@ -270,7 +289,7 @@ public sealed partial class XaeShellSession
             }
 
             if (check.Matches)
-                _written.Record(treePath, implementation, newText, location?.FilePath, location?.Names);
+                _written.Record(treePath, implementation, newText, location?.FilePath, location?.Names, previous);
 
             var applied = check.Matches || !PlcCodeComparison.Same(stored, previous);
             string? error = null;
@@ -288,11 +307,30 @@ public sealed partial class XaeShellSession
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: set ? previous : null, safetyReason,
-                set
-                    ? $"The {aspect} was set, but verifying it failed: {UnwrapComMessage(ex)} The state of '{treePath}' is unknown; read it before continuing."
-                    : UnwrapComMessage(ex),
-                StoredState: set ? "unknown" : null, Warnings: warnings.Count > 0 ? warnings : null);
+            if (!attempted)
+                return new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, UnwrapComMessage(ex),
+                    Warnings: warnings.Count > 0 ? warnings : null);
+
+            // The setter was called. Whether it returned or threw, the object and its file may have changed (a
+            // graphical set reloads the POU file before it can fail), so this is reported as applied with an
+            // unknown state, the text from before is handed back, and the other members are still compared with
+            // the snapshot and put back.
+            var error = set
+                ? $"The {aspect} was set, but verifying it failed: {UnwrapComMessage(ex)} The state of '{treePath}' is unknown; read it before continuing."
+                : $"Setting the {aspect} failed: {UnwrapComMessage(ex)} XAE may have changed '{treePath}' or reloaded its file before failing; read it before continuing.";
+            if (snapshot is not null && !restored && sysManager is not null && location is not null)
+            {
+                var lost = new List<string>();
+                try { RestoreMembers(sysManager, location, snapshot, treePath, implementation, warnings, lost); }
+                catch (Exception restoreEx) when (restoreEx is not OperationCanceledException)
+                {
+                    lost.Add($"the other members of the file could not be checked ({UnwrapComMessage(restoreEx)})");
+                }
+                if (lost.Count > 0)
+                    error += $" Other members of '{Path.GetFileName(location.FilePath)}' changed and could not be put back: {string.Join(" | ", lost)}";
+            }
+            return new PlcCodeWriteResult(Applied: true, Succeeded: false, treePath, PreviousText: previous, safetyReason, error,
+                StoredState: "unknown", File: location?.FilePath, Warnings: warnings.Count > 0 ? warnings : null);
         }
     }
 
@@ -325,13 +363,18 @@ public sealed partial class XaeShellSession
             if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !File.Exists(path))
                 return null;
 
-            var names = new List<string> { (string)ComGet(item, "Name")! };
-            var owner = item;
-            for (var depth = 0; depth < 4 && MemberItemTypes.Contains(TryGetInt(() => Convert.ToInt32(ComGet(owner, "ItemType")))); depth++)
+            // The item and its parents up to the object that owns the file (the first one that is neither a
+            // member nor a folder inside a POU).
+            var items = new List<object> { item };
+            var chain = new List<(string Name, int ItemType)> { ((string)ComGet(item, "Name")!, TryGetInt(() => Convert.ToInt32(ComGet(item, "ItemType")))) };
+            while (items.Count < 12 && (MemberItemTypes.Contains(chain[^1].ItemType) || (items.Count > 1 && chain[^1].ItemType == PlcObjectKinds.Folder)))
             {
-                owner = ComGet(owner, "Parent")!;
-                names.Insert(0, (string)ComGet(owner, "Name")!);
+                var parent = ComGet(items[^1], "Parent")!;
+                items.Add(parent);
+                chain.Add(((string)ComGet(parent, "Name")!, TryGetInt(() => Convert.ToInt32(ComGet(parent, "ItemType")))));
             }
+            var (names, ownerIndex) = FileElementNames(chain);
+            var owner = items[ownerIndex];
             return new PlcFileLocation(Path.GetFullPath(path), names, owner, (string)ComGet(owner, "PathName")!);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !IsComBusy(ex))
@@ -339,6 +382,30 @@ public sealed partial class XaeShellSession
             _logger.LogDebug(ex, "Could not determine the file of a PLC tree item.");
             return null;
         }
+    }
+
+    /// <summary>
+    /// The element names that lead to an object inside its file, from the tree: <paramref name="chain"/> is the
+    /// item first, then its parents upward. A member (action, method, property, accessor, transition) is stored
+    /// under the object it belongs to; a folder inside a POU is not a level in the file (a method in folder
+    /// "Helpers" is a child of the POU element with FolderPath="Helpers\"), so folders between a member and its
+    /// owner are skipped. Returns the names, owner first, and the index of the file's owner in the chain.
+    /// </summary>
+    internal static (IReadOnlyList<string> Names, int OwnerIndex) FileElementNames(IReadOnlyList<(string Name, int ItemType)> chain)
+    {
+        var names = new List<string> { chain[0].Name };
+        var at = 0;
+        while (MemberItemTypes.Contains(chain[at].ItemType))
+        {
+            var parent = at + 1;
+            while (parent < chain.Count && chain[parent].ItemType == PlcObjectKinds.Folder)
+                parent++;
+            if (parent >= chain.Count)
+                break;
+            names.Insert(0, chain[parent].Name);
+            at = parent;
+        }
+        return (names, at);
     }
 
     /// <summary>
@@ -456,14 +523,22 @@ public sealed partial class XaeShellSession
             if (path is null)
                 return;
             result.Add(new MemberSnapshot(path, names, ReadAspect(item, implementation: false), ReadAspect(item, implementation: true)));
-            if (depth >= 3)
-                return;
+            if (depth < 3)
+                Children(item, names, depth, folders: 0);
+        }
+
+        // Folders inside the POU hold members too; a folder is not a level in the file, so it adds no name.
+        void Children(object item, List<string> names, int depth, int folders)
+        {
             var count = TryGetInt(() => Convert.ToInt32(ComGet(item, "ChildCount")));
             for (var i = 1; i <= count; i++)
             {
-                if (TryGetComChild(item, i) is not { } child || !MemberItemTypes.Contains(TryGetInt(() => Convert.ToInt32(ComGet(child, "ItemType")))))
+                if (TryGetComChild(item, i) is not { } child)
                     continue;
-                if (TryGetString(() => (string)ComGet(child, "Name")!) is { } name)
+                var type = TryGetInt(() => Convert.ToInt32(ComGet(child, "ItemType")));
+                if (type == PlcObjectKinds.Folder && folders < 8)
+                    Children(child, names, depth, folders + 1);
+                else if (MemberItemTypes.Contains(type) && TryGetString(() => (string)ComGet(child, "Name")!) is { } name)
                     Walk(child, [.. names, name], depth + 1);
             }
         }
@@ -591,9 +666,10 @@ public sealed partial class XaeShellSession
     /// <summary>
     /// Compares the objects this session wrote with the IDE and, with <paramref name="disk"/>, with their files.
     /// With <paramref name="repair"/> a file that lacks the IDE's text gets one more targeted save before it is
-    /// reported.
+    /// reported. Only with <paramref name="acknowledge"/> (save_project) do reported findings change what later
+    /// checks compare with; a build only looks, so the save after it reports the same losses.
     /// </summary>
-    private IReadOnlyList<WrittenObjectFinding> CheckWrittenObjects(bool disk, bool repair)
+    private IReadOnlyList<WrittenObjectFinding> CheckWrittenObjects(bool disk, bool repair, bool acknowledge)
     {
         if (_written.Count == 0 || _openProjectPath is null)
             return [];
@@ -605,10 +681,10 @@ public sealed partial class XaeShellSession
             static string? ReadDisk(WrittenObjectTracker.Entry entry)
                 => PlcObjectFile.Find(entry.File!, entry.Names!) is { } member ? (entry.Implementation ? member.Implementation : member.Declaration) ?? "" : null;
 
-            var findings = _written.Check(ReadIde, disk ? ReadDisk : null).ToList();
-            if (repair && findings.Any(f => f.Where == "disk"))
+            var findings = _written.Check(ReadIde, disk ? ReadDisk : null);
+            if (repair)
             {
-                foreach (var path in findings.Where(f => f.Where == "disk").Select(f => f.TreePath).Distinct(StringComparer.OrdinalIgnoreCase))
+                foreach (var path in findings.Where(f => f.Where == "disk" && f.State != "unknown").Select(f => f.TreePath).Distinct(StringComparer.OrdinalIgnoreCase))
                 {
                     if (TryLookupTreeItem(sysManager, path) is { } item && TryLocate(item) is { } location)
                     {
@@ -616,9 +692,9 @@ public sealed partial class XaeShellSession
                         NudgeOwnerSave(location);
                     }
                 }
-                findings = [.. findings.Where(f => f.Where != "disk"), .. _written.Check(ReadIde, ReadDisk).Where(f => f.Where == "disk")];
             }
-            return findings;
+            // The first pass changed nothing in the tracker; this one is the result (and, for a save, the acknowledgement).
+            return repair || acknowledge ? _written.Check(ReadIde, disk ? ReadDisk : null, acknowledge) : findings;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -630,7 +706,9 @@ public sealed partial class XaeShellSession
     /// <summary>
     /// Saves everything (File.SaveAll) and then checks the result instead of trusting the command: documents that
     /// are still unsaved, and every object this session wrote, in the IDE and in its file. Text that was written
-    /// and is empty now, or that is in the IDE but not in the file after the save, fails the result.
+    /// and is empty now, is the text from before the write again, belongs to an object that no longer exists, or
+    /// is in the IDE but not in the file after the save, fails the result. A failed IDE comparison is reported by
+    /// one save; the state found then is what later saves compare with.
     /// </summary>
     public Task<AutomationOperationResult> SaveAllAsync(string safetyReason, CancellationToken ct) =>
         RunAsync(() =>
@@ -650,13 +728,14 @@ public sealed partial class XaeShellSession
                 return new AutomationOperationResult(Applied: true, Succeeded: false, ex.Message, safetyReason, Detail: null);
             }
 
-            var findings = CheckWrittenObjects(disk: true, repair: true);
+            _unsavedTreeChanges.Clear();
+            var checkedCount = _written.Count;
+            var findings = CheckWrittenObjects(disk: true, repair: true, acknowledge: true);
             var warnings = findings.Where(f => !f.Loud).Select(f => f.Message).ToList();
             var unsaved = UnsavedDocuments();
             if (unsaved.Count > 0)
                 warnings.Add($"Still unsaved in XAE after File.SaveAll: {string.Join(", ", unsaved)}.");
             var loud = findings.Where(f => f.Loud).Select(f => f.Message).ToList();
-            var checkedCount = _written.Count;
             return loud.Count > 0
                 ? new AutomationOperationResult(Applied: true, Succeeded: false,
                     "File.SaveAll ran, but written code is missing: " + string.Join(" | ", loud), safetyReason,
@@ -671,9 +750,11 @@ public sealed partial class XaeShellSession
 
     /// <summary>
     /// Closes the solution without saving. Unless <paramref name="discardUnsaved"/> is set, the close is refused
-    /// while the IDE has unsaved documents or holds code this session wrote that is not in its file: closing
-    /// would discard that text without any prompt (an ST body written on 3.1.4024 lives only in the IDE until a
-    /// save).
+    /// while the IDE has unsaved documents, holds code this session wrote that is not in its file, or PLC objects
+    /// were created, deleted or imported through this session since the last save: closing would discard that
+    /// without any prompt (an ST body written on 3.1.4024 lives only in the IDE until a save; a created object's
+    /// file stays on disk while the project file that lists it is dropped). Other unsaved project changes
+    /// (libraries, tasks, I/O, links, edits made by hand in XAE's tree) are not tracked here.
     /// </summary>
     public Task<ProjectInfo> CloseProjectAsync(bool discardUnsaved, CancellationToken ct) =>
         RunAsync(() =>
@@ -691,6 +772,7 @@ public sealed partial class XaeShellSession
                 _openProjectPath = null;
                 _selectedTwinCatProject = null;
                 _written.Clear();
+                _unsavedTreeChanges.Clear();
                 ReleaseComObject(ref _sysManager);
                 return closed;
             }
@@ -698,10 +780,23 @@ public sealed partial class XaeShellSession
             return new ProjectInfo(Open: false, Path: null, FullName: null);
         });
 
-    /// <summary>Unsaved documents plus written objects whose file does not hold the IDE's text.</summary>
+    /// <summary>
+    /// PLC objects created, deleted or imported since the last save_project: the project file that lists them is
+    /// only written by a save, so closing without one leaves orphan files or a project that names deleted objects.
+    /// </summary>
+    private readonly List<string> _unsavedTreeChanges = [];
+
+    private void NoteTreeChange(string what)
+    {
+        if (_unsavedTreeChanges.Count < 50)
+            _unsavedTreeChanges.Add(what);
+    }
+
+    /// <summary>Unsaved documents, tree changes not saved yet, and written objects whose file does not hold the IDE's text.</summary>
     private List<string> PendingWork()
     {
         var pending = UnsavedDocuments().Select(d => $"{d} (unsaved document)").ToList();
+        pending.AddRange(_unsavedTreeChanges.Select(c => $"{c} (project tree change not saved to the project file)"));
         if (_written.Count == 0)
             return pending;
         try

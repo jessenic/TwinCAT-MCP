@@ -13,8 +13,9 @@ public sealed record ProjectInfo(bool Open, string? Path, string? FullName, stri
 
 /// <summary>Outcome of a build or clean operation.</summary>
 /// <param name="WrittenObjectWarnings">Objects this session wrote whose text is empty, changed or not in their file now.</param>
+/// <param name="WrittenCodeLost">True when one of those is a loss (empty, reverted to the text from before the write, object gone, not in the file): the build ran without the code that was written, whatever <see cref="Succeeded"/> says.</param>
 public sealed record BuildResult(bool Succeeded, int ErrorCount, int WarningCount, IReadOnlyList<BuildErrorInfo> Errors,
-    IReadOnlyList<string>? WrittenObjectWarnings = null);
+    IReadOnlyList<string>? WrittenObjectWarnings = null, bool? WrittenCodeLost = null);
 
 /// <summary>One build error/warning entry as reported by the IDE's error list.</summary>
 public sealed record BuildErrorInfo(string Severity, string Description, string? Project, string? FileName, int Line);

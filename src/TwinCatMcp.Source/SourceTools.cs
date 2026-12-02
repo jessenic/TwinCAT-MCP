@@ -124,8 +124,9 @@ public static class SourceTools
     }
 
     [McpServerTool, Description("Replaces the declaration block (the VAR.../END_VAR or TYPE.../END_TYPE text) of a PLC object by editing its file on disk. " +
-        "While a project is open in XAE prefer write_plc_object_declaration; if this tool is used then, the file's editor tab is closed first (unsaved edits saved) " +
-        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). " +
+        "While a project is open in XAE prefer write_plc_object_declaration; if this tool is used then, every XAE document of the file is closed first (unsaved edits saved) " +
+        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). After the write the file is read again: Verified=true means it holds the new text, " +
+        "otherwise Error says what it holds. The write is not known to the XAE session, so save_project and build_project do not re-check it. " +
         "Gated by the safety policy — pass dryRun=true to preview the change without writing it.")]
     public static Task<string> WritePouDeclaration(
         PlcProjectIndex index,
@@ -135,14 +136,15 @@ public static class SourceTools
         [Description("The complete new declaration text to write, replacing the existing block verbatim. Give this or newDeclarationTextFile.")] string? newDeclarationText = null,
         [Description("Disambiguation hint: Pou, Gvl, or Dut.")] string? kind = null,
         [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
-        [Description("Absolute path of a text file holding the new declaration, instead of newDeclarationText.")] string? newDeclarationTextFile = null,
+        [Description("Absolute local path of a .txt, .st or .xml file (UTF-8) holding the new declaration, instead of newDeclarationText. The file is only read.")] string? newDeclarationTextFile = null,
         CancellationToken cancellationToken = default)
         => ApplyEdit(index, safety, openDocuments, nameOrGuid, ParseKind(kind), DeclarationEditor.Region.Declaration,
             ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile)), dryRun, cancellationToken);
 
     [McpServerTool, Description("Replaces the implementation body (the executable ST code) of a POU by editing its file on disk. GVLs and DUTs have no implementation and will be rejected. " +
-        "While a project is open in XAE prefer write_plc_object_implementation; if this tool is used then, the file's editor tab is closed first (unsaved edits saved) " +
-        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). " +
+        "While a project is open in XAE prefer write_plc_object_implementation; if this tool is used then, every XAE document of the file is closed first (unsaved edits saved) " +
+        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). After the write the file is read again: Verified=true means it holds the new text, " +
+        "otherwise Error says what it holds. The write is not known to the XAE session, so save_project and build_project do not re-check it. " +
         "Gated by the safety policy — pass dryRun=true to preview the change without writing it.")]
     public static Task<string> WritePouImplementation(
         PlcProjectIndex index,
@@ -151,7 +153,7 @@ public static class SourceTools
         [Description("The POU's name or GUID.")] string nameOrGuid,
         [Description("The complete new implementation source text to write, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
         [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
-        [Description("Absolute path of a text file holding the new implementation, instead of newImplementationText.")] string? newImplementationTextFile = null,
+        [Description("Absolute local path of a .st, .txt or .xml file (UTF-8) holding the new implementation, instead of newImplementationText. The file is only read.")] string? newImplementationTextFile = null,
         CancellationToken cancellationToken = default)
         => ApplyEdit(index, safety, openDocuments, nameOrGuid, PlcObjectKind.Pou, DeclarationEditor.Region.Implementation,
             ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile)), dryRun, cancellationToken);
@@ -209,9 +211,37 @@ public static class SourceTools
         });
 
         if (result.Applied)
+        {
             index.Invalidate();
+            // Read the file again: the write is only reported as verified when the file holds the new text (an
+            // IDE that still had the file open can write its own copy back over it).
+            var check = VerifySaved(path, region, newText);
+            result = result with
+            {
+                Verified = check.Matches,
+                Error = check.Matches ? null
+                    : $"The file was written, but reading it back shows that {check.Detail}. If the project is open in XAE, the IDE may have written its own copy; " +
+                      "read the object and write again (with XAE open, use write_plc_object_declaration / write_plc_object_implementation).",
+            };
+        }
 
         return Serialize(result with { Warnings = [.. result.Warnings, decision.Reason, .. closed is null ? Array.Empty<string>() : [closed]] });
+    }
+
+    /// <summary>Compares a region of the saved file with the text that was written into it.</summary>
+    public static PlcTextCheck VerifySaved(string path, DeclarationEditor.Region region, string written)
+    {
+        string? stored;
+        try
+        {
+            var saved = TcPlcObjectDocument.Load(path);
+            stored = region == DeclarationEditor.Region.Declaration ? saved.GetDeclarationText() : saved.GetImplementationText();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException or FormatException)
+        {
+            return new PlcTextCheck(false, "unknown", 0, $"the file could not be read back ({ex.Message})");
+        }
+        return PlcCodeComparison.Check(written, stored);
     }
 
     private static void CollectHits(List<SearchHit> hits, PlcObjectSummary summary, string region, string text, Func<string, bool> matcher, int maxResults)

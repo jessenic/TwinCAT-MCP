@@ -28,7 +28,7 @@ public static class NwlNetworks
     {
         var (_, list) = Load(bodyXml);
         return Networks(list).Select((n, i) => new NwlNetworkInfo(i + 1, Value(n, "Title"), Value(n, "Label"), Value(n, "Comment"),
-            n.ToString(SaveOptions.DisableFormatting).Length)).ToList();
+            GraphicalXml.Serialize(n).Length)).ToList();
     }
 
     /// <summary>The XML of one network (its &lt;o&gt; element), selected by 1-based index or by title.</summary>
@@ -36,7 +36,7 @@ public static class NwlNetworks
     {
         var (_, list) = Load(bodyXml);
         var network = Networks(list)[Resolve(list, selector) - 1];
-        var xml = network.ToString(SaveOptions.DisableFormatting);
+        var xml = GraphicalXml.Serialize(network);
         return minify ? GraphicalXml.Minify(xml) : xml;
     }
 
@@ -49,7 +49,7 @@ public static class NwlNetworks
         var (root, list) = Load(bodyXml);
         var replacement = ParseNetwork(networkXml);
         Networks(list)[Resolve(list, selector) - 1].ReplaceWith(replacement);
-        return root.ToString(SaveOptions.DisableFormatting);
+        return GraphicalXml.Serialize(root);
     }
 
     /// <summary>
@@ -87,7 +87,7 @@ public static class NwlNetworks
             if (layout is not null && string.IsNullOrWhiteSpace(layout.Value))
                 last.AddAfterSelf(new XText(layout.Value));
         }
-        return root.ToString(SaveOptions.DisableFormatting);
+        return GraphicalXml.Serialize(root);
     }
 
     /// <summary>Removes the selected network (and the layout text in front of it) and returns the new body.</summary>
@@ -98,7 +98,7 @@ public static class NwlNetworks
         if (network.PreviousNode is XText layout && string.IsNullOrWhiteSpace(layout.Value))
             layout.Remove();
         network.Remove();
-        return root.ToString(SaveOptions.DisableFormatting);
+        return GraphicalXml.Serialize(root);
     }
 
     /// <summary>
@@ -114,16 +114,19 @@ public static class NwlNetworks
             if (i != index - 1)
                 networks[i].Remove();
         }
-        return GraphicalCodeRenderer.Render(root.ToString(SaveOptions.DisableFormatting))?
-            .Replace("// ---- Network 1", $"// ---- Network {index}", StringComparison.Ordinal);
+        return GraphicalCodeRenderer.Render(GraphicalXml.Serialize(root), firstNetworkNumber: index);
     }
 
     /// <summary>
     /// Checks every box of a body: the per-input negations are a list (InputFlags) parallel to the inputs
     /// (InputItems), so an input removed or added without its flag moves the negations onto other inputs while
     /// the XML stays valid and the build passes. A null InputFlags (&lt;n n="InputFlags" /&gt;) is valid. Named
-    /// inputs (InputParam Names) must match as well, except for operator boxes, which store no names or only EN.
-    /// Each issue names the network and the box. A body that is not a readable NWL archive has no issues here.
+    /// inputs (InputParam Names) must match as well: a function block call needs one name per input; operator
+    /// boxes store no names, or only EN when they have an enable input; other calls (functions, programs, actions,
+    /// methods) may store no names, but a name list that is there must match.
+    /// Each issue names the network and the box, and is keyed by the content of the box, so an issue counts as
+    /// "already there" only while the box itself is unchanged. A body that is not a readable NWL archive has no
+    /// issues here.
     /// </summary>
     public static IReadOnlyList<NwlIssue> Validate(string bodyXml)
     {
@@ -155,8 +158,11 @@ public static class NwlNetworks
                        $"{(Value(box, "Id") is { Length: > 0 } id ? $" id {id}" : "")}";
 
             var flags = box.Elements("l2").FirstOrDefault(e => (string?)e.Attribute("n") == "InputFlags");
+            // The key is the box as it is stored (inputs and nested boxes included): the same issue on a box that
+            // was edited, or on another box with the same type and Id, is a new issue.
+            var content = PlcCodeComparison.Sha256(GraphicalXml.Canonical(GraphicalXml.Serialize(box)));
             if (flags is not null && flags.Elements().Count() is var flagCount && flagCount != inputCount)
-                issues.Add(new NwlIssue(number, $"{title}|{name}|flags {inputCount}/{flagCount}",
+                issues.Add(new NwlIssue(number, $"flags|{content}",
                     $"{where}, {name}: {inputCount} input(s) in InputItems but {flagCount} entr{(flagCount == 1 ? "y" : "ies")} in InputFlags; " +
                     "the negation flags no longer line up with the inputs."));
 
@@ -165,18 +171,23 @@ public static class NwlNetworks
             if (names is null)
                 continue;
             var nameCount = names.Elements().Count();
-            // Operator boxes store no input names, or just EN when they have an enable input.
-            var enableOnly = nameCount == 1 && Value(box, "EN") == "true";
-            if (nameCount != 0 && nameCount != inputCount && !enableOnly)
-                issues.Add(new NwlIssue(number, $"{title}|{name}|names {inputCount}/{nameCount}",
+            var callType = Value(box, "CallType") ?? "";
+            var isCall = callType is "FunctionBlock" or "Function" or "Program" or "Action" or "Method";
+            // Operator boxes store no input names, or just EN when they have an enable input. A function block
+            // call always names its inputs; the other calls may come without names.
+            var enableOnly = !isCall && nameCount == 1 && Value(box, "EN") == "true";
+            var mayBeUnnamed = callType != "FunctionBlock" && nameCount == 0;
+            if (nameCount != inputCount && !enableOnly && !mayBeUnnamed)
+                issues.Add(new NwlIssue(number, $"names|{content}",
                     $"{where}, {name}: {inputCount} input(s) in InputItems but {nameCount} name(s) in InputParam; " +
                     "the inputs no longer line up with the parameter names."));
         }
     }
 
     /// <summary>
-    /// The issues of <paramref name="newBodyXml"/> that <paramref name="previousBodyXml"/> does not have already
-    /// (compared without the network number, which shifts when a network is inserted or deleted).
+    /// The issues of <paramref name="newBodyXml"/> that <paramref name="previousBodyXml"/> does not have already.
+    /// An issue is "existing" only when the same box, unchanged, has it in the previous body; the network's
+    /// number and title do not matter (they change when networks are inserted, deleted or renamed).
     /// </summary>
     public static (IReadOnlyList<NwlIssue> Introduced, IReadOnlyList<NwlIssue> Existing) NewIssues(string? previousBodyXml, string newBodyXml)
     {
@@ -196,6 +207,43 @@ public static class NwlNetworks
             }
         }
         return (introduced, existing);
+    }
+
+    /// <summary>
+    /// Item Ids (the &lt;v n="Id"&gt; of boxes and other network items) that occur more often in
+    /// <paramref name="newBodyXml"/> than in <paramref name="previousBodyXml"/> and more than once: what inserting
+    /// or replacing with a copied network leaves behind. One message per Id, naming the networks.
+    /// </summary>
+    public static IReadOnlyList<string> NewDuplicateIds(string? previousBodyXml, string newBodyXml)
+    {
+        var after = Ids(newBodyXml);
+        if (after.Count == 0)
+            return [];
+        var before = previousBodyXml is null ? [] : Ids(previousBodyXml);
+        return after.Where(e => e.Value.Count > 1 && e.Value.Count > (before.TryGetValue(e.Key, out var b) ? b.Count : 0))
+            .Select(e => $"Id {e.Key} is used by {e.Value.Count} items (network {string.Join(", ", e.Value.Distinct())}); " +
+                         "a network copied from another one keeps its Ids. Give the copied items Ids that are not used elsewhere in the body.")
+            .ToList();
+
+        static Dictionary<string, List<int>> Ids(string bodyXml)
+        {
+            var ids = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            XElement list;
+            try { (_, list) = Load(bodyXml); }
+            catch (Exception ex) when (ex is XmlException or FormatException or ArgumentException) { return ids; }
+            var number = 0;
+            foreach (var network in Networks(list))
+            {
+                number++;
+                foreach (var id in network.Descendants("v").Where(v => (string?)v.Attribute("n") == "Id").Select(v => v.Value.Trim()).Where(v => v.Length > 0))
+                {
+                    if (!ids.TryGetValue(id, out var where))
+                        ids[id] = where = [];
+                    where.Add(number);
+                }
+            }
+            return ids;
+        }
     }
 
     private static (XElement Root, XElement List) Load(string bodyXml)
@@ -228,17 +276,30 @@ public static class NwlNetworks
         if (string.IsNullOrWhiteSpace(selector))
             throw new ArgumentException("Name the network by its 1-based number or its title.");
         selector = selector.Trim();
-        if (int.TryParse(selector, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
-        {
-            if (index < 1 || index > networks.Count)
-                throw new ArgumentException($"Network {index} does not exist: the body has {networks.Count} network(s).");
-            return index;
-        }
+        // "#3" is always the position, for bodies whose titles are numbers themselves.
+        var positionOnly = selector.StartsWith('#');
+        var isNumber = int.TryParse(positionOnly ? selector[1..] : selector, NumberStyles.None, CultureInfo.InvariantCulture, out var index);
+        if (positionOnly && !isNumber)
+            throw new ArgumentException($"'{selector}' is not a network position; write # followed by the 1-based number.");
 
-        var matches = networks.Select((n, i) => (n, i))
+        List<int> matches = positionOnly ? [] : networks.Select((n, i) => (n, i))
             .Where(x => string.Equals(Value(x.n, "Title"), selector, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(Value(x.n, "Label"), selector, StringComparison.OrdinalIgnoreCase))
             .Select(x => x.i + 1).ToList();
+        if (isNumber)
+        {
+            var inRange = index >= 1 && index <= networks.Count;
+            // A number that is also the title or label of another network must not pick one of the two silently.
+            if (matches.Any(m => m != index) && (inRange || matches.Count > 1))
+                throw new ArgumentException($"'{selector}' is the position of network {index}{(inRange ? "" : " (which does not exist)")} and also the title or label of network " +
+                                            $"{string.Join(", ", matches.Where(m => m != index))}. Write #{(inRange ? index : matches[0])} to select by position.");
+            if (inRange)
+                return index;
+            if (matches.Count == 1)
+                return matches[0];
+            throw new ArgumentException($"Network {index} does not exist: the body has {networks.Count} network(s).");
+        }
+
         return matches.Count switch
         {
             1 => matches[0],

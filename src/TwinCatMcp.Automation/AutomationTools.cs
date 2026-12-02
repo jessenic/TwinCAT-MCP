@@ -75,8 +75,9 @@ public static class AutomationTools
         => Serialize(await session.OpenProjectAsync(path, cancellationToken));
 
     [McpServerTool, Description("Closes the currently-open XAE project WITHOUT saving. Refused (Open stays true, Unsaved lists what would be lost) while XAE has " +
-        "unsaved documents or holds code written in this session that is not in its file yet: a close drops that without any prompt. " +
-        "Run save_project first; pass discardUnsaved=true only to throw the unsaved work away.")]
+        "unsaved documents, holds code written in this session that is not in its file yet, or PLC objects were created, deleted or imported through this server " +
+        "since the last save_project: a close drops that without any prompt. Other unsaved project changes (libraries, tasks, I/O, links, edits made by hand in XAE's tree) " +
+        "are NOT detected. Run save_project first; pass discardUnsaved=true only to throw the unsaved work away.")]
     public static async Task<string> CloseProject(XaeShellSession session,
         [Description("Close although unsaved work would be lost. Default false.")] bool discardUnsaved = false,
         CancellationToken cancellationToken = default)
@@ -86,8 +87,10 @@ public static class AutomationTools
         "IMPORTANT after CreatePlcObject/DeletePlcObject/ImportPlcObject: tree changes only persist to the .plcproj/.tsproj on a save " +
         "(Build and ActivateConfiguration save implicitly) — closing without one discards them. " +
         "The save is checked, not assumed: every declaration/implementation written in this session is compared with the IDE object and with its file on disk. " +
-        "Succeeded is false, with the objects named in Error, when written code is empty now or did not reach the file; Warnings lists objects whose " +
-        "text changed since the write and documents that are still unsaved. Recorded to the audit log.")]
+        "Succeeded is false, with the objects named in Error, when written code is empty now, is the text from before the write again, belongs to an object that " +
+        "no longer exists, or did not reach the file; Warnings lists objects whose text changed in another way since the write, objects whose file is unknown " +
+        "and documents that are still unsaved. A loss in the IDE is reported by ONE save (the state found then is what later saves compare with), so read Error " +
+        "every time; a build before the save does not use it up. Recorded to the audit log.")]
     public static async Task<string> SaveProject(
         XaeShellSession session,
         SafetyGate safety,
@@ -106,7 +109,9 @@ public static class AutomationTools
         => Serialize(await session.GetProjectStatusAsync(cancellationToken));
 
     [McpServerTool, Description("Builds the open XAE project (or one of its solution configurations) and reports the resulting error/warning list. " +
-        "Result.WrittenObjectWarnings lists code written in this session that is empty, changed or missing from its file after the build (a build with 0 errors does not prove the code is there). " +
+        "Result.WrittenObjectWarnings lists code written in this session that is empty, changed or missing from its file after the build (a build with 0 errors does not prove the code is there); " +
+        "WrittenCodeLost=true marks a loss among them (empty, reverted to the text from before the write, object gone, not in the file): the build then ran WITHOUT the written code, whatever Succeeded says, " +
+        "and save_project will fail on the same objects. " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to preview.")]
     public static async Task<string> BuildProject(
         XaeShellSession session,
@@ -248,10 +253,10 @@ public static class AutomationTools
         [Description("Tree path of the object, as reported by GetProjectTree, e.g. 'TIPC^MyPlcProject^MyPlcProject Project^POUs^FB_Sample'.")] string treePath,
         [Description("For a graphical (FBD/LD/SFC/CFC) body, also return its XML in Implementation (needed to edit it). Default false.")] bool includeGraphicalXml = false,
         [Description("Return graphical XML without whitespace between elements (values are untouched). Default false.")] bool minifyGraphicalXml = false,
-        [Description("FBD/LD only: return just this network (1-based number, or its title or label) in Implementation and ImplementationView.")] string? network = null,
+        [Description("FBD/LD only: return just this network (1-based number, or its title or label; '#3' always means position 3) in Implementation and ImplementationView.")] string? network = null,
         [Description("FBD/LD only: also return the list of networks (number, title, label, comment, size). Default false.")] bool listNetworks = false,
         [Description("Write Declaration and Implementation (graphical XML included) to new files instead of returning them; the result has ImplementationFile/DeclarationFile with Path, Bytes and Sha256. Default false.")] bool toFile = false,
-        [Description("With toFile: absolute path of the directory for the files (created if missing). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
+        [Description("With toFile: absolute local path of the directory for the files (created if missing; not a TwinCAT/Windows system folder, no network or \\\\?\\ path). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
         [Description("Return ImplementationView for graphical bodies. Default true; set false to save output when only the XML is needed.")] bool includeView = true,
         CancellationToken cancellationToken = default)
     {
@@ -277,7 +282,9 @@ public static class AutomationTools
         "VERIFIED: after the write the object's file is saved in XAE, the text is read back from the IDE through a new tree lookup and compared with what was written, " +
         "and the file on disk is checked. Succeeded=true means the read-back matched (Verified, StoredState 'match', StoredLength); otherwise Succeeded=false and " +
         "Error says what the object holds now (empty, the previous text, or different text) — never assume a write landed without Succeeded=true. " +
-        "OnDisk tells whether the file holds the text too. A newly created object can be written at once. ";
+        "OnDisk tells whether the file holds the text too (null with a Warning when the object's file could not be determined: then nothing was saved or checked on disk). " +
+        "Applied=true with StoredState 'unknown' means the text was set but could not be read back; PreviousText (or PreviousTextFile) still holds the text from before. " +
+        "A newly created object can be written at once. ";
 
     [McpServerTool, Description("Replaces the declaration block (e.g. 'FUNCTION_BLOCK ...' header plus VAR sections) of a PLC object through " +
         "the open XAE session's Automation Interface — the change lands in the IDE's project, exactly as if typed in the editor. " +
@@ -291,8 +298,8 @@ public static class AutomationTools
         SafetyGate safety,
         [Description("Tree path of the object, as reported by GetProjectTree.")] string treePath,
         [Description("The complete new declaration text, replacing the existing block verbatim. Give this or newDeclarationTextFile.")] string? newDeclarationText = null,
-        [Description("If true, validate the tree path and return the current text without writing — read-only. Default false.")] bool dryRun = false,
-        [Description("Absolute path of a text file (UTF-8) holding the new declaration, instead of newDeclarationText. The file is only read.")] string? newDeclarationTextFile = null,
+        [Description("If true, validate the tree path and return the current text (PreviousText; with newDeclarationTextFile as PreviousTextFile) without writing to the project. Default false.")] bool dryRun = false,
+        [Description("Absolute local path of a .txt, .st or .xml file holding the new declaration, instead of newDeclarationText. Strict UTF-8 (or UTF-16 with BOM): an ANSI/Windows-1252 file is refused. The file is only read; the previous declaration is then returned as a file too (PreviousTextFile).")] string? newDeclarationTextFile = null,
         CancellationToken cancellationToken = default)
     {
         var text = TwinCatMcp.Source.ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile));
@@ -319,7 +326,9 @@ public static class AutomationTools
         "A graphical write makes XAE reload the whole POU file from disk; the tool saves pending text of that file first, compares every other " +
         "member (actions, methods, properties) before and after, writes back text that reverted and fails if something could not be put back. " +
         "FBD/LD boxes are checked: a box's InputFlags list (per-input negations) must have as many entries as InputItems (and input names, where named); " +
-        "a write that introduces a mismatch is refused, because negations would silently move to other inputs. allowInputFlagMismatch=true writes anyway, with a warning. " +
+        "a write that introduces a mismatch is refused, because negations would silently move to other inputs. A mismatch counts as already there (warning only) while its box is unchanged; " +
+        "a function block call needs one input name per input. allowInputFlagMismatch=true writes anyway, with a warning. Item Ids that become duplicates (a copied network) are reported as a warning. " +
+        "If the object's file cannot be determined, a graphical write is refused (the other members of the POU could not be protected). " +
         "To create graphical logic from scratch, PLCopen XML via ImportPlcObject is an alternative (it lands at the path recorded in the file). " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log.")]
     public static async Task<string> WritePlcObjectImplementation(
@@ -327,8 +336,8 @@ public static class AutomationTools
         SafetyGate safety,
         [Description("Tree path of the POU, as reported by GetProjectTree.")] string treePath,
         [Description("The complete new implementation source text, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
-        [Description("If true, run all checks and return the current text without writing — read-only. Default false.")] bool dryRun = false,
-        [Description("Absolute path of a text file (UTF-8) holding the new implementation (ST or graphical XML), instead of newImplementationText. The file is only read; the previous body is then returned as a file too (PreviousTextFile).")] string? newImplementationTextFile = null,
+        [Description("If true, run all checks and return the current text (PreviousText; with newImplementationTextFile as PreviousTextFile) without writing to the project. Default false.")] bool dryRun = false,
+        [Description("Absolute local path of a .st, .txt or .xml file holding the new implementation (ST or graphical XML), instead of newImplementationText. Strict UTF-8 (or UTF-16 with BOM): an ANSI/Windows-1252 file is refused, because its non-ASCII characters would be damaged. No network (\\\\server\\share) or \\\\?\\ paths. The file is only read; the previous body is then returned as a file too (PreviousTextFile).")] string? newImplementationTextFile = null,
         [Description("FBD/LD: write although a box's InputFlags or input names do not line up with its inputs. Default false.")] bool allowInputFlagMismatch = false,
         CancellationToken cancellationToken = default)
     {
@@ -347,17 +356,18 @@ public static class AutomationTools
         "Read the network first with ReadPlcObjectCode(network='<number or title>') (or listNetworks=true for the list), edit its XML (one <o> element with a " +
         "NetworkItems list) and pass it back here; the rest of the body is kept as it is. The write goes through the same verified path as " +
         "WritePlcObjectImplementation (read-back comparison, file check, protection of the POU's other members, InputFlags check) and returns the same result fields; " +
-        "the body from before the edit is saved to a file (PreviousTextFile) instead of being returned. " +
-        "For an inserted network, give its items Ids that are not used elsewhere in the body when it was copied from another network. " +
+        "the body from before the edit is saved to a file (PreviousTextFile) instead of being returned, also for a dry run and when the write could not be verified. " +
+        "A network read with minifyGraphicalXml=true can be passed as it is. " +
+        "For an inserted network, give its items Ids that are not used elsewhere in the body when it was copied from another network; Ids that become duplicates are reported in Warnings. " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to run the checks without writing.")]
     public static async Task<string> EditPlcObjectNetwork(
         XaeShellSession session,
         SafetyGate safety,
         [Description("Tree path of the POU, action, method or accessor with the FBD/LD body.")] string treePath,
         [Description("replace, insert or delete.")] string operation,
-        [Description("replace/delete: the network's 1-based number, or its title or label. insert: the number the new network gets (1 = first); omit or 0 to append.")] string? network = null,
+        [Description("replace/delete: the network's 1-based number, or its title or label; '#3' always means position 3 (needed when titles are numbers: a number that is also another network's title is refused as ambiguous). insert: the number the new network gets (1 = first); omit or 0 to append.")] string? network = null,
         [Description("replace/insert: the network's XML (one <o> element as returned by ReadPlcObjectCode with network=...). Give this or networkXmlFile.")] string? networkXml = null,
-        [Description("replace/insert: absolute path of a file holding the network's XML, instead of networkXml. The file is only read.")] string? networkXmlFile = null,
+        [Description("replace/insert: absolute local path of a .xml or .txt file (strict UTF-8) holding the network's XML, instead of networkXml. The file is only read.")] string? networkXmlFile = null,
         [Description("Write although a box's InputFlags or input names do not line up with its inputs. Default false.")] bool allowInputFlagMismatch = false,
         [Description("If true, run all checks without writing. Default false.")] bool dryRun = false,
         CancellationToken cancellationToken = default)
@@ -404,6 +414,8 @@ public static class AutomationTools
         {
             shaped.Applied, shaped.Succeeded, shaped.TreePath, Operation = op, Network = affected, shaped.SafetyReason, shaped.Error,
             shaped.Verified, shaped.StoredState, shaped.StoredLength, shaped.OnDisk, shaped.File, shaped.Attempts, shaped.Warnings, shaped.PreviousTextFile,
+            // Only when the file for the previous body could not be written.
+            shaped.PreviousText,
         });
     }
 
@@ -411,10 +423,12 @@ public static class AutomationTools
     /// Moves the text from before a write into a file when the new text came from a file (or was a single network):
     /// the caller chose not to pass a large body through the conversation, so it is not sent back that way either.
     /// </summary>
-    private static PlcCodeWriteResult PreviousToFile(PlcCodeWriteResult result, string treePath, string aspect, bool toFile)
+    internal static PlcCodeWriteResult PreviousToFile(PlcCodeWriteResult result, string treePath, string aspect, bool toFile)
     {
-        if (!toFile || result.PreviousText is null || !result.Applied)
-            return toFile ? result with { PreviousText = null } : result;
+        // Whenever there is a previous text it is kept, whether or not the write went through: after a failed
+        // verification it is the only copy of the body from before, and a dry run returns the current text this way.
+        if (!toFile || result.PreviousText is null)
+            return result;
         var graphical = XaeShellSession.GraphicalLanguage(result.PreviousText) is not null;
         try
         {
@@ -422,9 +436,9 @@ public static class AutomationTools
                 aspect == "declaration" ? ".txt" : graphical ? ".xml" : ".st", result.PreviousText);
             return result with { PreviousText = null, PreviousTextFile = file };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            // The write itself stands; keep the previous text inline rather than lose it.
+            // Keep the previous text inline rather than lose it.
             return result with { Warnings = [.. result.Warnings ?? [], $"The previous text could not be saved to a file ({ex.Message}); it is returned inline."] };
         }
     }

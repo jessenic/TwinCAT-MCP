@@ -16,6 +16,12 @@ public sealed class AutomationOptions
     /// <summary>Whether to make the XAE Shell window visible while the server drives it (useful when developing/debugging; usually false in production).</summary>
     public bool ShowIde { get; set; }
 
+    /// <summary>
+    /// The COM ProgID of the XAE Shell to launch, e.g. "TcXaeShell.DTE.15.0" (32-bit shell) or
+    /// "TcXaeShell.DTE.17.0" (64-bit shell). Null or empty: the newest one registered on the machine.
+    /// </summary>
+    public string? DteProgId { get; set; }
+
     /// <summary>How long to wait for a build to finish before giving up, in seconds.</summary>
     public int BuildTimeoutSeconds { get; set; } = 600;
 

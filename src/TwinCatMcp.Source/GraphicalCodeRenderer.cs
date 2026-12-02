@@ -55,7 +55,10 @@ public static class GraphicalCodeRenderer
     }
 
     /// <summary>Readable text for a graphical body, or null when it isn't one (or can't be parsed).</summary>
-    public static string? Render(string? implementation)
+    public static string? Render(string? implementation) => Render(implementation, firstNetworkNumber: 1);
+
+    /// <summary>The same, with the number the first FBD/LD network gets in its header (for a single network of a larger body).</summary>
+    public static string? Render(string? implementation, int firstNetworkNumber)
     {
         var root = RootTag(implementation);
         if (root is null)
@@ -75,7 +78,7 @@ public static class GraphicalCodeRenderer
         var output = new StringBuilder();
         switch (root.ToUpperInvariant())
         {
-            case "NWL": new NwlWriter(output).Write(data); break;
+            case "NWL": new NwlWriter(output).Write(data, firstNetworkNumber); break;
             case "CFC":
                 var cfc = new CfcWriter(output);
                 cfc.Write(data);
@@ -126,13 +129,15 @@ public static class GraphicalCodeRenderer
         private readonly Dictionary<string, string> _demux = [];
         private readonly List<string> _notes = [];
 
-        public void Write(XElement root)
+        public void Write(XElement root, int firstNumber = 1)
         {
             Comment(output, "", Val(root, "NetworkListComment"));
-            var number = 0;
+            var number = firstNumber - 1;
+            var any = false;
             foreach (var network in List(root, "NetworkList").Where(e => e.Name == "o"))
             {
                 number++;
+                any = true;
                 var title = Val(network, "Title");
                 var label = Val(network, "Label");
                 var header = new StringBuilder($"// ---- Network {number}");
@@ -150,7 +155,7 @@ public static class GraphicalCodeRenderer
                 _notes.Clear();
             }
 
-            if (number == 0)
+            if (!any)
                 output.AppendLine("(* no networks *)");
         }
 
@@ -173,11 +178,7 @@ public static class GraphicalCodeRenderer
                             continue;
                         // Coil flags: 1 negated, 2 set, 3 (set + 1) reset — checked against PLCopen exports,
                         // which show the same coils as storage="set" / storage="reset".
-                        var flags = FlagsOf(target);
-                        output.AppendLine((flags & 2) != 0
-                            ? (flags & 1) != 0 ? $"{name} R= {value};" : $"{name} S= {value};"
-                            : (flags & 1) != 0 ? $"{name} := NOT ({value});"
-                            : $"{name} := {value};");
+                        output.AppendLine(Store(name, FlagsOf(target), value));
                     }
                     if (targets.Count == 0 && value is not null && pre.Count == 0)
                         output.AppendLine($"(* result not assigned: {value} *)");
@@ -240,7 +241,7 @@ public static class GraphicalCodeRenderer
                     foreach (var target in List(Obj(node, "OutputItems"), "OutputItems").Where(e => e.Name == "o"))
                     {
                         if (Val(target, "Operand") is { Length: > 0 } name)
-                            pre.Add((FlagsOf(target) & 1) != 0 ? $"{name} := NOT ({value});" : $"{name} := {value};");
+                            pre.Add(Store(name, FlagsOf(target), value));
                     }
                     return value;
                 }
@@ -250,6 +251,17 @@ public static class GraphicalCodeRenderer
                     return $"(* {TypeOf(node)} *)";
             }
         }
+
+        /// <summary>
+        /// A value stored in a variable (a coil, an assignment in the middle of a network, a box output written to
+        /// a variable). Flags: 1 negated, 2 set, 3 (set + 1) reset; checked against PLCopen exports, which show
+        /// the same coils as storage="set" / storage="reset".
+        /// </summary>
+        private static string Store(string name, int flags, string value)
+            => (flags & 2) != 0
+                ? (flags & 1) != 0 ? $"{name} R= {value};" : $"{name} S= {value};"
+                : (flags & 1) != 0 ? $"{name} := NOT ({value});"
+                : $"{name} := {value};";
 
         private static string? Operand(XElement? operand)
         {
@@ -269,6 +281,8 @@ public static class GraphicalCodeRenderer
             // Per-input negations: a list parallel to InputItems (null when no input of the box is negated that way;
             // a negated plain operand carries the bit on the operand itself).
             var inputFlags = List(box, "InputFlags").Select(f => int.TryParse(Val(f, "Flags"), out var v) ? v : 0).ToList();
+            // An InputFlags list that is there (even an empty one) must have one entry per input; null is "no negations".
+            var hasFlagList = box.Elements("l2").Any(e => (string?)e.Attribute("n") == "InputFlags");
 
             var args = new List<string?>();
             var index = 0;
@@ -280,7 +294,7 @@ public static class GraphicalCodeRenderer
                 args.Add(value);
                 index++;
             }
-            if (inputFlags.Count > 0 && inputFlags.Count != index)
+            if (hasFlagList && inputFlags.Count != index)
                 _notes.Add($"(* WARNING: box {boxType} has {index} input(s) but {inputFlags.Count} InputFlags entries; the negations shown may not match the diagram *)");
 
             // EN boxes: the first input is the enable condition (named EN), and ENO is the first output.
@@ -345,7 +359,7 @@ public static class GraphicalCodeRenderer
                     if (output.Name == "n")
                         main ??= carries;
                     else if (Val(output, "Operand") is { Length: > 0 } variable && carries is not null)
-                        statements.Add((FlagsOf(output) & 1) != 0 ? $"{variable} := NOT ({carries});" : $"{variable} := {carries};");
+                        statements.Add(Store(variable, FlagsOf(output), carries));
                     k++;
                 }
                 if (main is null && k == 0)
