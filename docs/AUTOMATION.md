@@ -346,9 +346,9 @@ waits for `save_project` (which is still needed for the project and solution fil
 
 ### Write protocol: hashes, dry runs, backups and restore
 
-The four IDE tools that change PLC code (`write_plc_object_declaration`,
-`write_plc_object_implementation`, `edit_plc_object_network`, `delete_plc_object`) follow
-one protocol.
+The IDE tools that change PLC code (`write_plc_object_declaration`,
+`write_plc_object_implementation`, `edit_plc_object_network`, `edit_plc_object`,
+`delete_plc_object`) follow one protocol.
 
 - **Hashes.** `read_plc_object_code` returns `DeclarationHash` and `ImplementationHash`.
   For a graphical body the hash is `BodyHash` (SHA-256 of the canonical form). For text it
@@ -387,6 +387,42 @@ one protocol.
   deleted object that owns its file (a POU, GVL or DUT) comes back by importing the
   native file; this was tested for a function block on 4026 (GUID and every hash kept).
   A deleted member (action, method, property, transition) is not recreated.
+
+### One edit of declaration and body: `edit_plc_object`
+
+`edit_plc_object` changes the declaration and the implementation of one object as one
+transaction. It takes a new declaration, a new implementation (a whole body) or
+`networkOperations` (FBD/LD; the operations of `edit_plc_object_network`, applied in
+order), and `expectedDeclarationHash` / `expectedImplementationHash` from the read.
+
+1. Both parts are checked before either is written: hashes, format, rules and removals.
+   A refusal writes nothing. `dryRun=true` stops here and returns both previews.
+2. One backup holds the object and all its parts (`BackupPath`).
+3. The declaration is written first, then the implementation. Each write is the verified
+   write of the single-part tools. If the declaration fails, the body is not written.
+4. Both parts are read back (`DeclarationHash`, `ImplementationHash`).
+5. `verify=check` runs CheckAllObjects before the writes (the baseline) and after them.
+   `verify=build` builds after the writes; its baseline is what XAE showed before.
+   `Verification.NewErrors` lists the new errors that belong to the object: its file, or
+   its name in the message. `OtherNewErrors` lists new errors elsewhere. Errors are
+   compared without line numbers, because an edit moves them. Both the Error List and the
+   output panes are read: the Error List of an XAE started by automation can stay empty.
+   CheckAllObjects and the build write their compiler lines to the Build pane (measured on
+   4026, 64-bit shell).
+6. With `rollbackOnError=true` (the default), a failed write or a new error of the object
+   writes both parts back, the implementation first. `Rollback` gives each part as
+   `Restored`, `NotRestored` or `Unknown`.
+7. When a part is not restored, `ObjectBlocked=true`. Every later write or delete of the
+   object in this session is refused until `restore_plc_object_backup` restores the
+   backup, or `read_plc_object_code` reads the object again.
+8. `save=true` runs `save_project` at the end and reports it in `Save`. It is skipped
+   while the object is blocked.
+
+What reaches the disk (`Persistence`): each write saves the object's file. CheckAllObjects
+does not save. A build saves the whole project first (measured), so with `verify=build`
+the edited text is on disk before a rollback, and other unsaved changes in XAE are saved
+too. The rollback writes the old text back and saves the object's file again; it cannot
+undo the other files the build saved.
 
 ### Visualizations
 

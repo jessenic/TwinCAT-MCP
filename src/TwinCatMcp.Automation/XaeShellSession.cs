@@ -529,6 +529,8 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
                             ? $"'{treePath}' is a {kind} item, which has no source code."
                             : MissingPlcAspect(treePath, "declaration/implementation"));
 
+                // A fresh read shows the caller the state an edit with a failed rollback left: writes are allowed again.
+                Unblock(treePath, descendants: false);
                 return new PlcObjectCodeResult(Succeeded: true, treePath, kind, declaration, implementation, Error: null,
                     ImplementationLanguage: implementation is null ? null : GraphicalLanguage(implementation) ?? "ST",
                     ImplementationView: TwinCatMcp.Source.GraphicalCodeRenderer.Render(implementation),

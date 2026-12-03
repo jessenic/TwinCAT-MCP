@@ -28,7 +28,7 @@ Seed the defaults from `appsettings.json` or environment variables (`Safety__All
 
 Everything else mutating is **not gated** by this policy: file-based source edits
 (`write_pou_declaration` / `write_pou_implementation`), `write_plc_object_*`,
-`build_project`, `clean_project`, `save_project`, `create_plc_object`,
+`edit_plc_object`, `build_project`, `clean_project`, `save_project`, `create_plc_object`,
 `delete_plc_object`, `import_plc_object`, `export_plc_object`. Those are the tools the
 server exists to provide (especially source edits) — gating them would defeat the purpose.
 They are still **recorded** to the audit log.
@@ -39,6 +39,10 @@ What the PLC code tools do beyond the change itself:
   of the object they touch (only that file's documents), so the change is on disk at
   once and unsaved edits a user made to the same file in XAE are saved with it. Each
   write is read back and reported as failed when the object does not hold the text.
+- `edit_plc_object` does the same for a declaration and an implementation together. With
+  `verify=build` it builds, and a build saves the whole project first: other unsaved
+  changes in XAE are saved too, and a rollback cannot take the saved files back (only
+  the object's own text). `verify=check` does not save.
 - `close_project` without `discardUnsaved=true` is refused while XAE has unsaved
   documents, while code written in the session is not in its file, and while PLC objects
   created, deleted or imported through the server are not saved to the project file.

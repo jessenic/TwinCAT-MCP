@@ -226,6 +226,9 @@ public sealed partial class XaeShellSession
             new(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, error, Warnings: warnings.Count > 0 ? warnings : null,
                 Repairs: repairs, Removals: removals, RemovalCount: removalCount, Sha256Before: sha256Before, BackupPath: backupPath);
 
+        if (!options.DryRun && !options.Restore && BlockedReason(treePath) is { } blockedBy)
+            return Refuse(blockedBy);
+
         try
         {
             sysManager = GetOrCreateSysManager();
@@ -958,7 +961,10 @@ public sealed partial class XaeShellSession
     /// one save; the state found then is what later saves compare with.
     /// </summary>
     public Task<AutomationOperationResult> SaveAllAsync(string safetyReason, CancellationToken ct) =>
-        RunAsync(() =>
+        RunAsync(() => SaveAllCore(safetyReason));
+
+    /// <summary><see cref="SaveAllAsync"/> on the IDE thread.</summary>
+    private AutomationOperationResult SaveAllCore(string safetyReason)
         {
             try
             {
@@ -991,7 +997,7 @@ public sealed partial class XaeShellSession
                     "Saved all open documents and project files." +
                     (checkedCount > 0 ? $" Checked {checkedCount} code aspect(s) written in this session against the IDE and the files on disk." : ""),
                     warnings.Count > 0 ? warnings : null);
-        });
+        }
 
     public Task<ProjectInfo> CloseProjectAsync(CancellationToken ct) => CloseProjectAsync(discardUnsaved: true, ct);
 
@@ -1019,6 +1025,7 @@ public sealed partial class XaeShellSession
                 _openProjectPath = null;
                 _selectedTwinCatProject = null;
                 _written.Clear();
+                _blockedObjects.Clear();
                 _unsavedTreeChanges.Clear();
                 ReleaseComObject(ref _sysManager);
                 return closed;

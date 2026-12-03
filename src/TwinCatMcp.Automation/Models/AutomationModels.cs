@@ -134,6 +134,41 @@ public sealed record PlcDeleteResult(bool Applied, bool Succeeded, string TreePa
 /// <param name="Diff">Dry run: diff from the current text to the backup.</param>
 public sealed record PlcRestorePartResult(string TreePath, string Aspect, string State, string? Detail = null, string? Diff = null);
 
+/// <summary>The verification step of edit_plc_object.</summary>
+/// <param name="Mode">"none", "check" or "build".</param>
+/// <param name="Ran">The check or build ran (it does not run after a failed write).</param>
+/// <param name="Passed">No new error belongs to the object. Null when it did not run.</param>
+/// <param name="CompilerVerdict">check: CheckAllObjects' answer. build: the build succeeded.</param>
+/// <param name="Baseline">What the new errors are compared with: "a check before the write" or "the messages XAE showed before the write".</param>
+/// <param name="NewErrors">Errors the check or build added that belong to the object (its file, or its name in the message).</param>
+/// <param name="OtherNewErrors">Errors the check or build added elsewhere (callers, other objects).</param>
+/// <param name="Saved">The verification saved the project (a build saves first).</param>
+/// <param name="Problems">Parts of the IDE's messages that could not be read.</param>
+public sealed record PlcEditVerification(string Mode, bool Ran, bool? Passed, bool? CompilerVerdict, string? Baseline,
+    IReadOnlyList<PlcIdeMessage> NewErrors, IReadOnlyList<PlcIdeMessage> OtherNewErrors, bool Saved, string? Note = null,
+    IReadOnlyList<string>? Problems = null);
+
+/// <summary>Outcome of edit_plc_object.</summary>
+/// <param name="Applied">Something of the object changed and is still changed (false after a complete rollback).</param>
+/// <param name="Succeeded">Every requested part was written and verified, and the verification found no new error of the object.</param>
+/// <param name="Declaration">The declaration write (dry run: its preview). Null when no declaration was given.</param>
+/// <param name="Implementation">The implementation write (dry run: its preview). Null when no implementation was given, or not attempted after a failed declaration write.</param>
+/// <param name="DeclarationHash">The declaration's hash read back at the end (after a rollback: the restored one).</param>
+/// <param name="ImplementationHash">The implementation's hash read back at the end.</param>
+/// <param name="BackupPath">One backup of the object and all its parts, taken before the first write.</param>
+/// <param name="RolledBack">A rollback ran.</param>
+/// <param name="Rollback">Per part: "Restored", "NotRestored" or "Unknown".</param>
+/// <param name="ObjectBlocked">A part could not be restored: further writes to the object are refused in this session until restore_plc_object_backup or a fresh read_plc_object_code.</param>
+/// <param name="Persistence">What reached the disk, and what a rollback could not undo.</param>
+/// <param name="Save">save=true: the result of saving the project.</param>
+public sealed record PlcEditResult(bool Applied, bool Succeeded, bool DryRun, string TreePath, string SafetyReason, string? Error,
+    PlcCodeWriteResult? Declaration = null, PlcCodeWriteResult? Implementation = null,
+    string? DeclarationHash = null, string? ImplementationHash = null, string? BackupPath = null,
+    PlcEditVerification? Verification = null, bool RolledBack = false, IReadOnlyList<PlcRestorePartResult>? Rollback = null,
+    bool ObjectBlocked = false, string? Persistence = null, AutomationOperationResult? Save = null,
+    bool Conflict = false, string? CurrentHash = null, bool Blocked = false, string? BlockingDialog = null,
+    IReadOnlyList<string>? Warnings = null);
+
 /// <summary>Outcome of restore_plc_object_backup.</summary>
 /// <param name="Route">"bodies" (the object exists: its texts are written back), "native-import" (a deleted object is imported from its native file) or "refused".</param>
 /// <param name="PreRestoreBackupPath">The backup of the current state taken before the restore wrote anything.</param>

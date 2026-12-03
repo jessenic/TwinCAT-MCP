@@ -534,6 +534,102 @@ public static class AutomationTools
         });
     }
 
+    [McpServerTool, Description("Changes the declaration and the implementation of ONE PLC object as one transaction. Give a new declaration, a new implementation " +
+        "(the whole body: ST or graphical XML) or networkOperations (FBD/LD: replace, insert or delete networks, applied in order), or a declaration with either. " +
+        "Pass expectedDeclarationHash and expectedImplementationHash from the read. " +
+        "Steps: both parts are checked first (hashes, format, rules, removals), so a refusal writes nothing; one backup holds the object and all its parts (BackupPath); " +
+        "the declaration is written first, then the implementation, each through the verified write (read-back, file check, other members protected); both are read back. " +
+        "verify=check runs CheckAllObjects before and after the writes, and verify=build builds after them; NewErrors lists the errors that are new and belong to the object " +
+        "(its file, or its name in the message), OtherNewErrors the new errors elsewhere. CheckAllObjects does not save. A build SAVES the project first (measured), so with " +
+        "verify=build the edited text reaches the disk even when it is rolled back afterwards; Persistence says what was saved. " +
+        "rollbackOnError (default true): when a write fails or NewErrors is not empty, both parts are written back; Rollback says Restored, NotRestored or Unknown per part. " +
+        "If a part cannot be restored, ObjectBlocked=true and every further write to the object in this session is refused until restore_plc_object_backup restores BackupPath " +
+        "or read_plc_object_code reads the object again. save=true saves the project at the end as a reported step (Save). " +
+        "Refused while XAE is logged in to the PLC. A dialog in XAE returns Blocked=true. dryRun=true runs the checks and returns both previews without writing. " +
+        EscapingNote + "Not gated by the safety toggles — recorded to the audit log.")]
+    public static async Task<string> EditPlcObject(
+        XaeShellSession session,
+        SafetyGate safety,
+        [Description("Tree path of the object (POU, method, action, property accessor, GVL or DUT).")] string treePath,
+        [Description("The complete new declaration. Omit to leave it.")] string? newDeclarationText = null,
+        [Description("Absolute path of a strict UTF-8 file with the new declaration, instead of newDeclarationText.")] string? newDeclarationTextFile = null,
+        [Description("The complete new implementation (ST, or graphical XML of the same storage format). Omit to leave it. Not together with networkOperations.")] string? newImplementationText = null,
+        [Description("Absolute path of a strict UTF-8 file with the new implementation, instead of newImplementationText.")] string? newImplementationTextFile = null,
+        [Description("FBD/LD only: network operations applied in order to the current body, instead of a whole body. Each names its network by networkId (recommended, with expectedNetworkHash) or network.")] PlcNetworkOperation[]? networkOperations = null,
+        [Description("DeclarationHash from the read. A different current hash is a conflict and nothing is written.")] string? expectedDeclarationHash = null,
+        [Description("ImplementationHash (Body.BodyHash for a graphical body) from the read. A different current hash is a conflict and nothing is written.")] string? expectedImplementationHash = null,
+        [Description("FBD/LD/CFC: the number of removals the implementation may make, as RemovalCount from a dry run.")] int? allowRemoval = null,
+        [Description("none (default), check (CheckAllObjects before and after; does not save) or build (after the writes; saves the project first).")] string? verify = null,
+        [Description("Write both parts back when a write fails or the verification finds new errors of the object. Default true.")] bool rollbackOnError = true,
+        [Description("Save the project at the end (save_project) and report it in Save. Default false.")] bool save = false,
+        [Description("Run the checks and return both previews without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+    {
+        var declaration = newDeclarationText is null && newDeclarationTextFile is null ? null
+            : TwinCatMcp.Source.ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile));
+        var body = newImplementationText is null && newImplementationTextFile is null ? null
+            : TwinCatMcp.Source.ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile));
+        if (body is not null && networkOperations is { Length: > 0 })
+            throw new ArgumentException("Give a new implementation or networkOperations, not both.");
+        if (declaration is null && body is null && networkOperations is not { Length: > 0 })
+            throw new ArgumentException("Give newDeclarationText, newImplementationText or networkOperations (or their file variants).");
+        var mode = PlcEditTransaction.ParseVerify(verify);
+
+        IReadOnlyList<PlcNetworkOperation>? operations = null;
+        if (networkOperations is { Length: > 0 })
+            operations = PlcEditTransaction.Normalize(networkOperations.Select((op, i) =>
+            {
+                if (op.NetworkXml is not null && op.NetworkXmlFile is not null)
+                    throw new ArgumentException($"networkOperations[{i}]: give networkXml or networkXmlFile, not both.");
+                return op.NetworkXmlFile is null ? op
+                    : op with { NetworkXml = TwinCatMcp.Source.ToolFilePaths.TextOrFile(null, op.NetworkXmlFile, "networkXml", "networkXmlFile"), NetworkXmlFile = null };
+            }).ToList());
+
+        var decision = safety.CheckAutomationOperation("EditPlcObject", treePath);
+        if (!dryRun && !decision.IsAllowed)
+            return Serialize(new PlcEditResult(Applied: false, Succeeded: false, DryRun: false, treePath, decision.Reason, Error: null));
+
+        TwinCatMcp.Source.GraphicalEditScope? scope = null;
+        var hints = new List<string>();
+        var request = new PlcEditRequest
+        {
+            Declaration = declaration,
+            Implementation = body is not null ? _ => body
+                : operations is not null ? current =>
+                {
+                    hints.Clear();
+                    return PlcEditTransaction.ApplyNetworkOperations(current, operations, treePath, hints, out scope);
+                }
+                : null,
+            ImplementationPrecondition = operations is null ? null : current => PlcEditTransaction.CheckNetworks(current, operations),
+            Scope = operations is null ? null : () => scope,
+            ExpectedDeclarationHash = expectedDeclarationHash,
+            ExpectedImplementationHash = expectedImplementationHash,
+            AllowRemoval = allowRemoval,
+            Verify = mode,
+            RollbackOnError = rollbackOnError,
+            Save = save,
+            DryRun = dryRun,
+        };
+        var result = await session.EditPlcObjectAsync(treePath, request, decision.Reason, cancellationToken);
+        if (hints.Count > 0)
+            result = result with { Warnings = [.. hints, .. result.Warnings ?? []] };
+        // Large previous texts go to files, as for the single-part writes.
+        result = result with
+        {
+            Declaration = result.Declaration is null ? null : PreviousToFile(result.Declaration, treePath, "declaration", toFile: newDeclarationTextFile is not null),
+            Implementation = result.Implementation is null ? null : PreviousToFile(result.Implementation, treePath, "implementation", toFile: newImplementationTextFile is not null || operations is not null),
+        };
+        safety.RecordOutcome("EditPlcObject", treePath, PlcWriteProtocol.AuditDetails(dryRun,
+            result.Implementation?.Sha256Before ?? result.Declaration?.Sha256Before, result.ImplementationHash ?? result.DeclarationHash, result.BackupPath,
+            dryRun ? result.Conflict ? "dry run: conflict" : result.Succeeded ? "dry run: accepted" : "dry run: refused"
+            : result.Conflict ? "conflict" : result.Blocked ? "blocked by a dialog" : result.ObjectBlocked ? "rollback incomplete"
+            : result.RolledBack ? "rolled back" : result.Succeeded ? $"verified{(mode == PlcVerifyMode.None ? "" : $", {mode.ToString().ToLowerInvariant()} passed")}"
+            : result.Applied ? "failed, kept" : "refused",
+            "edit"));
+        return Serialize(result);
+    }
+
     /// <summary>
     /// Moves the text from before a write into a file when the new text came from a file (or was a single network):
     /// the caller chose not to pass a large body through the conversation, so it is not sent back that way either.

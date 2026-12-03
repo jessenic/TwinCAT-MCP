@@ -255,6 +255,8 @@ public sealed partial class XaeShellSession
     {
         _pendingBackupPath = null;
         var warnings = new List<string>();
+        if (!options.DryRun && BlockedReason(treePath) is { } blockedBy)
+            return new PlcDeleteResult(Applied: false, Succeeded: false, treePath, safetyReason, blockedBy.Replace("Nothing was written.", "Nothing was deleted.", StringComparison.Ordinal), Detail: null);
         IDisposable? writeLock = null;
         if (!options.DryRun)
         {
@@ -520,6 +522,8 @@ public sealed partial class XaeShellSession
 
             var succeeded = results.All(r => r.State == "Restored") && guidRestored != false;
             var applied = results.Any(r => r.State != "NotRestored" && r.Detail != "already equal to the backup") || route == "native-import";
+            if (succeeded)
+                Unblock(manifest.TreePath, descendants: true);
             return new PlcRestoreResult(applied, succeeded, false, backup.Folder, manifest.TreePath, route,
                 succeeded ? null : "Not every part was restored; see Parts. " + (preRestore is not null ? $"The state before the restore is in '{preRestore}'." : ""),
                 safetyReason, results, preRestore, guidRestored, warnings.Count > 0 ? warnings : null);
