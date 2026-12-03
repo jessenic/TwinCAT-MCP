@@ -115,6 +115,10 @@ internal static class PlcSymbolContexts
     /// <param name="declarationOverride">The declaration the object will have (edit_plc_object writes it first), instead of the current one.</param>
     public static async Task<PlcSymbolContext> ForObjectAsync(XaeShellSession session, PlcProjectIndex? index, string treePath, string? declarationOverride,
         CancellationToken ct)
+        => ForDeclarations(await DeclarationsAsync(session, treePath, declarationOverride, ct), index);
+
+    /// <summary>The object's declaration and, for an action, method or accessor, the declaration of the POU that owns it.</summary>
+    public static async Task<IReadOnlyList<string?>> DeclarationsAsync(XaeShellSession session, string treePath, string? declarationOverride, CancellationToken ct)
     {
         var declarations = new List<string?>();
         try
@@ -136,7 +140,7 @@ internal static class PlcSymbolContexts
         {
             // Without XAE nothing local is known; the operations then refuse what needs a type.
         }
-        return ForDeclarations(declarations, index);
+        return declarations;
     }
 
     public static PlcSymbolContext ForDeclarations(IEnumerable<string?> declarations, PlcProjectIndex? index)

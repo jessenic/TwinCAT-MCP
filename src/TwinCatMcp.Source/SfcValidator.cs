@@ -24,6 +24,12 @@ internal sealed record SfcFinding(XElement Owner, string Rule, GraphicalRuleActi
 /// </list>
 /// Like <see cref="NwlValidator"/> the check is differential: only what an edit introduces is refused. Removals of
 /// steps, transitions, jumps, branches and action associations are counted by the removal guard.
+///
+/// A structural change must also be one XAE was shown to store, build and export as written (the reaction table and
+/// the per-operation tests, docs/GRAPHICAL_PROBES.md section 12): new steps, transitions, jumps, branches and action
+/// associations; removed steps, transitions and action associations; existing elements moved into a new branch.
+/// Anything else (an element that changes its kind, one moved into another existing sequence, a removed branch or
+/// jump, an element type the server does not know) is refused with the reason (<see cref="UnprovenChanges"/>).
 /// </summary>
 public static class SfcValidator
 {
@@ -81,7 +87,79 @@ public static class SfcValidator
         var body = repairs.Count > 0 ? GraphicalXml.Serialize(newRoot) : newBody;
         var before = oldRoot is null ? [] : Collect(oldRoot);
         var after = Collect(newRoot);
-        return Result(body, before, after, repairs, Removal(oldRoot, newRoot, allowRemoval));
+        var result = Result(body, before, after, repairs, Removal(oldRoot, newRoot, allowRemoval));
+        if (oldRoot is null)
+            return result;
+        var unproven = UnprovenChanges(oldRoot, newRoot);
+        return unproven.Count == 0 ? result : result with { Refused = [.. result.Refused, .. unproven] };
+    }
+
+    /// <summary>Node kinds an edit may add: XAE stored, built and exported each as written.</summary>
+    private static readonly HashSet<SfcKind> ProvenAdditions = [SfcKind.Step, SfcKind.Transition, SfcKind.Jump, SfcKind.Branch, SfcKind.Segment, SfcKind.ActionAssociation];
+
+    /// <summary>Node kinds an edit may remove: a step with its transition, and an action association.</summary>
+    private static readonly HashSet<SfcKind> ProvenRemovals = [SfcKind.Step, SfcKind.Transition, SfcKind.ActionAssociation];
+
+    /// <summary>
+    /// The structural changes from <paramref name="oldRoot"/> to <paramref name="newRoot"/> that no probe has shown
+    /// XAE to accept unchanged. Elements are matched by Id; elements without an Id are not compared.
+    /// </summary>
+    public static List<GraphicalViolation> UnprovenChanges(XElement oldRoot, XElement newRoot)
+    {
+        var found = new List<GraphicalViolation>();
+        SfcDocument before, after;
+        try
+        {
+            before = SfcDocument.Parse(GraphicalXml.Serialize(oldRoot));
+            after = SfcDocument.Parse(GraphicalXml.Serialize(newRoot));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or XmlException)
+        {
+            return found; // the chart rules report a body that cannot be read
+        }
+        static Dictionary<string, SfcNode> ById(SfcDocument d)
+        {
+            var map = new Dictionary<string, SfcNode>(StringComparer.Ordinal);
+            foreach (var node in d.All())
+                if (node.Id is { } id)
+                    map.TryAdd(id, node);
+            return map;
+        }
+        var old = ById(before);
+        var now = ById(after);
+        void Refuse(SfcNode node, string detail, string message) =>
+            found.Add(new GraphicalViolation("unproven-change", GraphicalRuleAction.Enforce, node.Describe(), message) { Detail = detail, Path = node.Id ?? "" });
+        const string Advice = " The server writes only structural changes XAE was shown to store and build as written; make this change in XAE.";
+
+        foreach (var (id, node) in old)
+        {
+            if (node.Parent is null)
+                continue; // the root segment
+            if (!now.TryGetValue(id, out var current))
+            {
+                if (!ProvenRemovals.Contains(node.Kind))
+                    Refuse(node, "removed", $"{node.Describe()} ({id}) is removed. Removing a {node.Kind.ToString().ToLowerInvariant()} is not proven in XAE." + Advice);
+                continue;
+            }
+            if (current.Kind != node.Kind || current.Type != node.Type)
+            {
+                Refuse(current, "kind", $"element {id} was a {node.Type} and is now a {current.Type}." + Advice);
+                continue;
+            }
+            var oldParent = node.Parent.Id;
+            var newParent = current.Parent?.Id;
+            if (oldParent != newParent && !(newParent is not null && !old.ContainsKey(newParent) && current.Parent is SfcSegment))
+                Refuse(current, "moved", $"{current.Describe()} ({id}) moved from {node.Parent.Describe()} to {current.Parent?.Describe() ?? "nowhere"}. " +
+                                          "Moving an element is proven only into a new branch (sfc_add_branch)." + Advice);
+        }
+        foreach (var (id, node) in now)
+        {
+            if (old.ContainsKey(id) || node.Parent is null)
+                continue;
+            if (!ProvenAdditions.Contains(node.Kind))
+                Refuse(node, "added", $"{node.Describe()} ({id}) is new, and a new {node.Type} is not proven in XAE." + Advice);
+        }
+        return found;
     }
 
     /// <summary>Repairs every TypeList fault of a body (missing, unused or wrong-GUID types); one line per change.</summary>

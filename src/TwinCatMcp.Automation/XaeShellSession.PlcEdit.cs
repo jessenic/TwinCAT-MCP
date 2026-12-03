@@ -125,6 +125,7 @@ public sealed partial class XaeShellSession
             var declarationOptions = new PlcCodeWriteOptions(DryRun: true) { ExpectedHash = request.ExpectedDeclarationHash };
             var implementationOptions = new PlcCodeWriteOptions(DryRun: true, AllowRemoval: request.AllowRemoval, Scope: request.Scope)
             {
+                ConfirmedRemovals = request.ConfirmedRemovals,
                 ExpectedHash = request.ExpectedImplementationHash,
                 Precondition = request.ImplementationPrecondition,
             };
@@ -215,6 +216,7 @@ public sealed partial class XaeShellSession
                 implementationWrite = WriteStep("implementation", () => WriteLocked(treePath, implementation: true, bodyFrom,
                     new PlcCodeWriteOptions(AllowRemoval: request.AllowRemoval, Scope: request.Scope)
                     {
+                        ConfirmedRemovals = request.ConfirmedRemovals,
                         ExpectedHash = request.ExpectedImplementationHash ?? (implementationBefore is null ? null : PlcWriteProtocol.Hash(implementationBefore)),
                         Precondition = request.ImplementationPrecondition,
                         SkipBackup = true,

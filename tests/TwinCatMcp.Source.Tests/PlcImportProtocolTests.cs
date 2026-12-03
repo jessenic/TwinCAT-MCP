@@ -84,6 +84,18 @@ public sealed class PlcImportProtocolTests : IDisposable
 
     // ---- manifest ----
 
+    /// <summary>XAE's own CFC and SFC exports put an empty ST element before the addData that holds the chart.</summary>
+    [Theory]
+    [InlineData("cfc-elements.plcopen.xml", "CFC")]
+    [InlineData("sfc-step-transition-jump.plcopen.xml", "SFC")]
+    public void The_language_of_a_cfc_or_sfc_export_comes_from_its_chart_not_the_empty_st_element(string fixture, string language)
+    {
+        var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Graphical", "3.1.4026.27", fixture));
+        var pou = Manifest(text).Objects.Single(o => o.Kind is "POU" or "Pou" || o.Language is not null);
+        Assert.Equal(language, pou.Language);
+        Assert.True(pou.StBodies is null || !pou.StBodies.ContainsKey(""), "the empty ST element is not an ST body");
+    }
+
     [Fact]
     public void The_manifest_lists_every_object_with_children_guids_st_bodies_folders_and_libraries()
     {

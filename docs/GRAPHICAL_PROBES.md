@@ -354,9 +354,12 @@ transition) has no proven route, so the server refuses to recreate it. 4024 was 
 - `LValue=false` on an output operand is a note, not a refusal: the PLCopen import writes it and the body builds.
 - A short `InputFlags` list is always refused, also with `allowInputFlagMismatch`: the POU drops out of the
   compile and the export.
-- The type catalog has the CFC jump and label and the SFC types with the GUIDs XAE stored.
+- The type catalog has the CFC jump and label, the composer, selector, connection marks and in-out pin (section
+  11), and the SFC types with the GUIDs XAE stored.
 - A CFC body without a stored version may hold dangling connections (a warning), as XAE stores them.
-- An SFC write is checked by the SFC rules of section 10 (`SfcValidator`), differentially, with the removal guard.
+- A CFC write refuses or warns by the reaction table of section 11.
+- An SFC write is checked by the SFC rules of section 10 (`SfcValidator`), differentially, with the removal guard,
+  and takes only the structural changes section 12 showed XAE builds as written.
   `TWINCATMCP_SFC_WRITE_RULE=attribute-values` switches back to the earlier rule (attribute values of the stored
   chart only), in case XAE rejects structure that the server generates.
 - `GraphicalProbeResultTests` checks all of this on the fixtures of section 6.
@@ -445,11 +448,10 @@ chart has one.
 
 - Embedded actions and transitions. Every `Embedded*` field is null and every property list is empty. The view
   renders a nested NWL, CFC or SFC archive or a text value it finds there, and lists anything else in its footer.
-- A qualifier with a time. The PLCopen export has an empty `duration`. The server stores the time after the
-  qualifier ("L T#5S") and says so in its notes.
+- A qualifier with a time: answered in section 12. XAE builds `L T#2S` (a space), and a PLCopen import with
+  duration T#2S stores the same text.
 - A double quote in an attribute value. The editor refuses one.
-- Whether XAE accepts structure the server builds (new steps, branches, jumps). Hence the write-rule switch in
-  section 9.
+- Whether XAE accepts structure the server builds (new steps, branches, jumps): answered in section 12.
 
 **What the server does with this.** `SfcDocument` reads this shape and builds new elements with the fields,
 attributes, defaults, Ids and list typing above. `SfcValidator` checks the chart rules (one initial step,
@@ -458,3 +460,86 @@ and the archive rules (fields per type, attribute forms, Ids, `IdParent`, list t
 offers `sfc_rename_step`, `sfc_delete_step`, `sfc_add_step_transition`, `sfc_set_transition`,
 `sfc_add_branch`, `sfc_add_jump`, `sfc_set_action_association` and `sfc_set_initial_step`. Its result must pass
 the validator without new violations.
+
+## 11. CFC: new element types and reactions to a written body
+
+Probes `Cfc_new_element_types` and `Cfc_reactions` in `GraphicalProbeE2eTests.CfcSfc.cs`, on 3.1.4026.27
+(64-bit shell) and 3.1.4024.78 (32-bit shell). Each body was written with the server and with the bare setter,
+then read back, built and exported. Both builds gave the same results.
+
+**Element types.** XAE stored, built and exported a composer, a selector and a pair of connection marks written
+with these GUIDs, and stored the same GUIDs after a PLCopen import of its own export:
+
+| Type | GUID |
+|---|---|
+| `CFCComposerElement` | `{a4751422-6e5b-4ae2-a4e0-8fff1adc15a8}` |
+| `CFCSelectorElement` | `{f7f87748-4e00-446f-a611-911d09ba7bcc}` |
+| `CFCSourceConnectionMark` | `{cfa51168-a508-4d4f-a62d-d65bd44a895b}` |
+| `CFCSinkConnectionMark` | `{9e94943e-4951-4da7-a4e2-1f1bb71a6228}` |
+| `CFCInOutPin` | `{1570565e-4cd5-490e-9211-f9985790d5db}`, stored by XAE after a PLCopen import of a box with a `VAR_IN_OUT` pin |
+
+**Composer and selector texts.** A composer's texts are the member names in input order, then the structure type.
+A selector's texts are the structure type, then the member names in output order. Other orders did not build or
+built other logic (the type read as a member, `Unknown type: 'b'`). An empty type does not build
+(`Unknown type for composer: ''`). The fixtures `cfc-composer`, `cfc-selector` and `cfc-connection-marks` are
+the bodies XAE stored.
+
+**Reactions.** The base body is the one of `Cfc_reactions`. "Bare setter" is the plain write; "bound" says
+whether the POU stayed in the project tree; "logic" compares the exported logic with the base.
+
+| Mutation | Bare setter | Bound | Build and logic | Server |
+|---|---|---|---|---|
+| identity, element added, Id above the largest | ok | yes | as the base | accepted |
+| connection removed | ok | yes | other logic | removal guard (`allowRemoval`) |
+| an element and a text share an Id | ok | yes | as the base | warning |
+| non-zero bounds of pins and texts | ok | yes | as the base | warning |
+| one box text too few | ok | **no**: the POU is unbound and drops out of the build and the export | - | refused |
+| one box text too many | ok | yes | as the base | warning |
+| elements reordered | ok | yes | the execution order follows the list | accepted (the order is the list) |
+| instance not declared | ok | yes | build error | warning |
+| box type unknown | ok | yes | build error | not checked (the build reports it) |
+| archive type not in the catalog | ok | **no** | - | refused |
+| overlapping elements | ok | yes | as the base | warning |
+| jump, label and return; composer; selector; marks added | ok | yes | builds | accepted |
+
+**What the server does.** `CfcValidator` refuses what leaves the POU unbound or turns into other logic: too few
+box texts, an unknown archive type, two pins with one Id, a connection to a pin that does not exist, a composer
+or selector whose texts do not name the structure. What XAE stores and builds unchanged is a warning. The CFC
+tests in `GraphicalValidatorTests` pin each row.
+
+## 12. SFC: reactions to a written chart
+
+Probe `Sfc_reactions` in `GraphicalProbeE2eTests.CfcSfc.cs`, on 3.1.4026.27 and 3.1.4024.78, with the same
+columns as section 11. The base chain is `Init*`, `T(bA)`, `Run`, `T(bB)`, jump to `Init`; it builds. A second
+base adds the action association `N ActRun` to `Init`. Both builds gave the same results.
+
+| Mutation | Bare setter | Build | Server |
+|---|---|---|---|
+| step and transition added after a step | ok | ok, as written | accepted |
+| alternative branch added | ok | ok, as written | accepted |
+| parallel branch added | ok | ok, as written | accepted |
+| step and transition deleted | ok | ok, as written | accepted with the removal count |
+| step renamed with the jump to it | ok | ok | accepted |
+| step renamed, jump left behind | ok | `No step, macro, or label 'Init' defined` | refused |
+| initial step moved | ok | ok | accepted |
+| two initial steps | ok | `must not contain more than one initial step` | refused |
+| no initial step | ok | `does not contain an initial step` | refused |
+| empty transition condition | ok | syntax error | refused |
+| jump to a step that does not exist | ok | `No step, macro, or label` | refused |
+| two steps in a row | ok | `Steps, jumps, and parallel branches have to be preceeded by transitions` | refused |
+| action association N added | ok | ok | accepted |
+| qualifier `L T#2S` (space) | ok | ok | accepted |
+| qualifier `L, T#2S` (comma) | ok | build error | refused |
+| qualifier L without a time | ok | `Time parameter expected` | refused |
+| unknown qualifier `Q` | ok | ok, but built as N: other logic | refused |
+| action that does not exist | ok | `Identifier 'ActMissing' not defined` | accepted (the build reports it) |
+
+A PLCopen import with qualifier L and duration T#2S stores `L T#2S`, the same text.
+
+**What the server does.** `SfcValidator` refuses every row that does not build or builds other logic. On top of the
+chart rules, `SfcValidator.UnprovenChanges` takes only the structural changes this table shows XAE stores and
+builds as written: new steps, transitions, jumps, branches and action associations; removed steps, transitions
+and action associations; elements moved into a new branch. A removed branch or jump, an element that changes its
+kind, and an element moved into another existing sequence are refused with the reason, because no probe showed
+them. `GraphicalProbeE2eTests.ChartOperations.cs` runs each `edit_sfc_chart` and `edit_cfc_elements` operation
+through the server on both builds: write, build, and an export before and after.

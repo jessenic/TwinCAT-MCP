@@ -30,6 +30,7 @@ public sealed class PlcFileMemberToolTests : IDisposable
         Write("FB_Sample.TcPOU", FbSample(), bom: true);
         Write("PRG_Seq.TcPOU", SfcProgram(), bom: false);
         Write("GVL_Main.TcGVL", Gvl, bom: false);
+        Write("PRG_Chart.TcPOU", CfcProgram(), bom: false);
         _index = new PlcProjectIndex(_root);
         _safety = new SafetyGate(Options.Create(new SafetyOptions()),
             new OperationAuditLog(Path.Combine(_auditDir, "audit.log"), NullLogger<OperationAuditLog>.Instance));
@@ -128,6 +129,17 @@ public sealed class PlcFileMemberToolTests : IDisposable
         "        <ST><![CDATA[T_Done := nCount > 10 AND bGo;\n]]></ST>\n" +
         "      </Implementation>\n" +
         "    </Transition>\n" +
+        "  </POU>\n" +
+        "</TcPlcObject>\n";
+
+    private static string CfcProgram() =>
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+        "<TcPlcObject Version=\"1.1.0.1\" ProductVersion=\"3.1.4026.27\">\n" +
+        "  <POU Name=\"PRG_Chart\" Id=\"{0a1b2c3d-0000-4000-8000-000000000030}\" SpecialFunc=\"None\">\n" +
+        "    <Declaration><![CDATA[PROGRAM PRG_Chart\nVAR\n\tbA : BOOL;\n\tbB : BOOL;\n\tbOut : BOOL;\nEND_VAR\n]]></Declaration>\n" +
+        "    <Implementation>\n" +
+        "      " + File.ReadAllText(Path.Combine(GraphicalFolder, "cfc-elements.xml")) + "\n" +
+        "    </Implementation>\n" +
         "  </POU>\n" +
         "</TcPlcObject>\n";
 
@@ -571,6 +583,56 @@ public sealed class PlcFileMemberToolTests : IDisposable
         Assert.True(result.Verified, result.Error);
         Assert.Contains(result.Warnings, w => w.StartsWith("SFC attribute changed", StringComparison.Ordinal));
         Assert.Equal(before.Replace(stored, renamed), File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task A_cfc_file_write_goes_through_the_cfc_validator()
+    {
+        var path = PathOf("PRG_Chart.TcPOU");
+        var before = File.ReadAllText(path);
+        var stored = StoredBody(path);
+
+        // A box with one text too few: XAE leaves such a POU unbound, so the file write is refused like the IDE write.
+        var box = CfcEditor.ListElements(stored).First(e => e.Kind == "box");
+        var shortened = BodyEdit.Apply(stored, r =>
+        {
+            var item = r.Descendants("o").First(o => o.Elements("v").Any(v => (string?)v.Attribute("n") == "Id" && v.Value == box.Id + "L"));
+            BodyEdit.List(BodyEdit.Field(item, "Texts"), "InnerList").Elements().First().Remove();
+        });
+        var refused = await WriteImplementation("PRG_Chart", shortened);
+        Assert.False(refused.Applied);
+        Assert.Contains("unbound", refused.Error);
+        Assert.Equal(before, File.ReadAllText(path));
+
+        // An edit made with the CFC operations passes.
+        var added = CfcEditor.Apply(stored,
+        [
+            new CfcElementOperation("cfc_add_box") { BoxType = "OR" },
+            new CfcElementOperation("cfc_add_input") { Text = "bA", DestElementId = "@1", DestPin = "1" },
+            new CfcElementOperation("cfc_add_input") { Text = "bB", DestElementId = "@1", DestPin = "2" },
+            new CfcElementOperation("cfc_add_output") { Text = "bOut", SourceElementId = "@1" },
+        ]).Body;
+        var result = await WriteImplementation("PRG_Chart", added);
+        Assert.True(result.Verified, result.Error);
+        Assert.Contains("CFCBoxElement", StoredBody(path));
+    }
+
+    [Fact]
+    public async Task An_sfc_file_write_takes_proven_structure_and_refuses_a_second_initial_step()
+    {
+        var path = PathOf("PRG_Seq.TcPOU");
+        var stored = StoredBody(path);
+        var step = SfcEditor.ListElements(stored).First(e => e.Kind == "Step" && !e.Name.Contains("(initial)")).Name;
+
+        var second = BodyEdit.Apply(stored, r => Sfc.SetAttribute(Sfc.Named(r, "SFCStep", step), SfcAttributeIds.InitStep, "TRUE"));
+        var refused = await WriteImplementation("PRG_Seq", second);
+        Assert.False(refused.Applied);
+        Assert.StartsWith("SFC:", refused.Error);
+
+        var added = SfcEditor.Apply(stored, [new SfcOperation("sfc_add_step_transition") { Step = step, NewName = "Step2", Condition = "bGo" }]).Body;
+        var result = await WriteImplementation("PRG_Seq", added);
+        Assert.True(result.Verified, result.Error);
+        Assert.Contains(SfcEditor.ListElements(StoredBody(path)), e => e.Kind == "Step" && e.Name == "Step2");
     }
 
     [Fact]

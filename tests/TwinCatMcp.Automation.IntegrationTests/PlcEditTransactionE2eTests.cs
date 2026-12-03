@@ -22,8 +22,7 @@ public sealed class PlcEditTransactionE2eTests : IAsyncLifetime
 
     private readonly StaThreadDispatcher _dispatcher = new();
     private readonly ITestOutputHelper _output;
-    private readonly string _scratch = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwinCatMcp", "plc-scratch", $"h2-core-{Guid.NewGuid():N}"[..20]);
+    private readonly string _scratch = E2eScratch.Folder("h2-core", 20);
     private XaeShellSession? _session;
 
     public PlcEditTransactionE2eTests(ITestOutputHelper output) => _output = output;
@@ -62,8 +61,8 @@ public sealed class PlcEditTransactionE2eTests : IAsyncLifetime
         Directory.CreateDirectory(_scratch);
         Assert.True((await Step(session.CreateXaeSolutionAsync(Path.Combine(_scratch, "Scratch.sln"), ct), "creating the solution")).Open);
         _output.WriteLine($"XAE launched by this test: pid {session.OwnedXaeProcessId}");
-        await Step(session.AddTwinCatProjectAsync("Scratch", TwinCatProjectTemplate(), ct), "adding the TwinCAT project");
-        await Step(session.AddPlcProjectAsync("Plc1", "Standard PLC Template", ct), "adding the PLC project");
+        await Step(session.AddTwinCatProjectAsync("Scratch", E2eScratch.Template(_scratch), ct), "adding the TwinCAT project");
+        await Step(E2eScratch.AddPlcProjectAsync(() => session.AddPlcProjectAsync("Plc1", "Standard PLC Template", ct), ct), "adding the PLC project");
 
         foreach (var (name, declaration, body) in new[]
                  {
@@ -265,17 +264,5 @@ public sealed class PlcEditTransactionE2eTests : IAsyncLifetime
             catch (Exception ex) { ended = ex.Message; }
             throw new TimeoutException($"XAE did not finish {what} within 6 minutes. {ended}");
         }
-    }
-
-    private static string TwinCatProjectTemplate()
-    {
-        var candidates = new List<string>();
-        if (Environment.GetEnvironmentVariable("TWINCAT3DIR") is { Length: > 0 } tc3)
-            candidates.Add(Path.Combine(tc3, "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj"));
-        foreach (var programFiles in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles })
-            candidates.Add(Path.Combine(Environment.GetFolderPath(programFiles), "Beckhoff", "TwinCAT", "3.1", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj"));
-        candidates.Add(@"C:\TwinCAT\3.1\Components\Base\PrjTemplate\TwinCAT Project.tsproj");
-        return candidates.FirstOrDefault(File.Exists)
-               ?? throw new FileNotFoundException("TwinCAT Project.tsproj template not found; looked in: " + string.Join("; ", candidates));
     }
 }

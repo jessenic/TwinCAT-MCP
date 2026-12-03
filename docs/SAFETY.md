@@ -28,15 +28,15 @@ Seed the defaults from `appsettings.json` or environment variables (`Safety__All
 
 Everything else mutating is **not gated** by this policy: file-based source edits
 (`write_pou_declaration` / `write_pou_implementation`), `write_plc_object_*`,
-`edit_plc_object`, `edit_plc_network_elements`, `build_project`, `clean_project`, `save_project`, `create_plc_object`,
+`edit_plc_object`, `edit_plc_network_elements`, `edit_cfc_elements`, `edit_sfc_chart`, `build_project`, `clean_project`, `save_project`, `create_plc_object`,
 `delete_plc_object`, `import_plc_object`, `export_plc_object`. Those are the tools the
 server exists to provide (especially source edits) — gating them would defeat the purpose.
 They are still **recorded** to the audit log.
 
 What the PLC code tools do beyond the change itself:
 
-- `create_plc_object`, `write_plc_object_*`, `edit_plc_object_network` and
-  `edit_plc_network_elements` save the file
+- `create_plc_object`, `write_plc_object_*`, `edit_plc_object_network`,
+  `edit_plc_network_elements`, `edit_cfc_elements` and `edit_sfc_chart` save the file
   of the object they touch (only that file's documents), so the change is on disk at
   once and unsaved edits a user made to the same file in XAE are saved with it. Each
   write is read back and reported as failed when the object does not hold the text.

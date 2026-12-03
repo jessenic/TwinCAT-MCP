@@ -188,6 +188,20 @@ public sealed class GraphicalBodyModelTests
         Assert.Contains(issues, i => i.Contains("BoxTreeMystery") && i.Contains("not in the type catalog"));
     }
 
+    /// <summary>The CFC types found in the installed assemblies and proven in XAE (docs/GRAPHICAL_PROBES.md, section 11).</summary>
+    [Theory]
+    [InlineData("CFCComposerElement", "{a4751422-6e5b-4ae2-a4e0-8fff1adc15a8}")]
+    [InlineData("CFCSelectorElement", "{f7f87748-4e00-446f-a611-911d09ba7bcc}")]
+    [InlineData("CFCSourceConnectionMark", "{cfa51168-a508-4d4f-a62d-d65bd44a895b}")]
+    [InlineData("CFCSinkConnectionMark", "{9e94943e-4951-4da7-a4e2-1f1bb71a6228}")]
+    [InlineData("CFCInOutPin", "{1570565e-4cd5-490e-9211-f9985790d5db}")]
+    public void Catalog_has_the_cfc_composer_selector_and_connection_marks(string name, string guid)
+    {
+        Assert.True(ArchiveTypeCatalog.TryGetGuid(name, out var found));
+        Assert.Equal(guid, found);
+        Assert.Empty(ArchiveTypeCatalog.Check([new(name, guid.ToUpperInvariant())]));
+    }
+
     [Fact]
     public void Catalog_has_one_guid_per_name_and_no_guid_twice()
     {

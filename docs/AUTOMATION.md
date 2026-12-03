@@ -77,7 +77,8 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
   `Object.Member` and `MemberKind`.
 - **Edit**: read with `includeGraphicalXml=true`, edit the XML, and write it back with
   `write_plc_object_implementation`, or change one FBD/LD network with
-  `edit_plc_object_network` (see below). Only the same storage format is accepted (FBD and LD
+  `edit_plc_object_network`, or edit by meaning with `edit_plc_network_elements` (FBD/LD),
+`edit_cfc_elements` (CFC) or `edit_sfc_chart` (SFC) (see below). Only the same storage format is accepted (FBD and LD
   are both `NWL`; `DefaultViewMode` picks the editor view); ST text never replaces a
   diagram, and malformed XML is refused. An SFC body must stay a valid chart (see below).
 - **New objects and transfers**: PLCopen XML through `import_plc_object` is the route for
@@ -535,12 +536,122 @@ The IDE tools that change PLC code (`write_plc_object_declaration`,
   A deleted member (action, method, property, transition) or folder is not recreated;
   `delete_plc_object` says so in `Restorable` and in its text before and after the delete.
 
+### CFC edits: `edit_cfc_elements`
+
+`edit_cfc_elements` changes a CFC body by meaning. It takes a list of operations, applies
+them in order to the body as read, and writes the result through the same pipeline as
+`write_plc_object_implementation`: `expectedBodyHash`, the CFC rules, the repairs, the
+removal guard, a backup (`BackupPath`), the read-back and the file check. Each outcome is an
+audit entry. `dryRun=true` returns `Notes`, `Diff` (the view before and after), `Counts`,
+`Repairs` and `Removals` and writes nothing. `NewElementIds` gives the Ids of added
+elements.
+
+Elements are named by Id. `read_plc_object_code` with `listElements=true` returns
+`CfcElements`: each element with its Id, kind, execution order, text, instance, position and
+pins. Inside one call, `@n` names the element that operation n added (1-based).
+
+| Operation | Arguments | What it does |
+|---|---|---|
+| `cfc_add_box` | `boxType` (+ `instance`, `inputCount`, `enEno`, `inputPins`, `outputPins`) | An operator, a function or function block of the project, a standard block (TON, TOF, TP, R_TRIG, F_TRIG, RS, SR, CTU, CTD, CTUD), or a library type with its pin names (reported in `Unchecked`). A function block needs a declared instance. |
+| `cfc_add_input` | `text` (+ `destElementId`, `destPin`) | A variable or literal, connected when a pin is given. |
+| `cfc_add_output` | `text` (+ `sourceElementId`, `sourcePin`, `negated`, `setReset`) | A variable, connected when a source is given. |
+| `cfc_connect`, `cfc_disconnect` | source and destination pins, or `connectionId` | An input takes one connection. |
+| `cfc_delete_element` | `elementId` | Its connections go too. A label that a jump uses is refused. |
+| `cfc_set_pin` | `elementId` + `pin` (+ `output`) + `negated` and/or `setReset` | Set and reset only on output elements. |
+| `cfc_set_text` | `elementId` + `text` | The variable of an input or output, the instance of a box, a label or a comment. |
+| `cfc_move` | `elementId` + `x` + `y` | Layout only. |
+| `cfc_set_execution_order` | `elementId` + `order`, or `byDataFlow=true` | The order is the position in the element list. |
+| `cfc_clean` | `confirm=true`, alone in its call | Removes connections whose pins do not exist. |
+
+The server gives new elements Ids above the largest one and places them: inputs left of the
+box at the pin's row, outputs to its right, new boxes below the lowest row. A box whose
+instance is not declared yet goes through `edit_plc_object` with the new declaration and
+`cfcOperations` in one transaction.
+
+What the view shows: one statement per element in execution order (`// #3` is the order
+number), negated pins, `S=`/`R=` outputs, function results used several times as
+`_bN := F(...)`, feedback as `_bN (* feedback, previous cycle *)`, jumps, labels and returns.
+A composer is shown as the structure it builds, `ST_Pair(a := bA, b := nB)`, where it is
+read; a selector output as the member it reads, `stIn.a`. A connection mark is shown as
+`(* connection mark m1 = bA *)`, and what reads the sink mark reads `bA`.
+
+What is refused, and why. The rules follow how XAE reacted when a changed body was written
+with the bare setter on 3.1.4026.27 and 3.1.4024.78 (both builds the same; see
+[GRAPHICAL_PROBES.md](GRAPHICAL_PROBES.md), section 11). Only what an edit introduces is
+refused; what the stored body already has is a warning.
+
+- Refused, because XAE leaves the POU unbound (it drops out of the build and the export): a
+  box with fewer texts than its pins plus type and instance, and an archive type the catalog
+  does not know.
+- Refused, because the logic would be wrong: two pins with one Id (connections name pins by
+  Id), a connection from or to a pin that does not exist, two connections into one input, a
+  composer whose texts are not the members and then the structure type, a selector whose
+  texts are not the structure type and then the members (other orders or an empty type do
+  not build or build other logic).
+- Refused unless confirmed: removing elements or connections (`allowRemoval` with the count
+  from a dry run).
+- A warning, because XAE stores, builds and exports it unchanged: non-zero bounds of pins and
+  texts, one text more than a box needs, an Id shared by an element and a text, overlapping
+  elements, an undeclared instance (the build reports it).
+
+### SFC edits: `edit_sfc_chart`
+
+`edit_sfc_chart` changes an SFC chart by meaning, through the same pipeline as
+`edit_cfc_elements`. `read_plc_object_code` with `listElements=true` returns `SfcElements`:
+each step, transition, branch, jump and action association with its Id and place. Steps
+are named by name, other elements by Id.
+
+| Operation | Arguments | What it does |
+|---|---|---|
+| `sfc_rename_step` | `step` + `newName` | Jumps to the step follow. |
+| `sfc_delete_step` | `step` + `confirmRemovals=true` | The step goes with the transition next to it and its action associations. Refused for the initial step, a step a jump goes to, and the last pair of a branch. |
+| `sfc_add_step_transition` | `step` or `elementId` + `newName` + `condition` | After a step: a transition, then the step. After a transition: the step, then a transition. |
+| `sfc_set_transition` | `step` or `elementId` + `condition` | The condition is ST text. |
+| `sfc_add_branch` | `step` + `kind` + `branches` | Alternative (after a step; `branches` are the new conditions) or parallel (after a transition; `branches` are the new step names). The existing element becomes the first branch. |
+| `sfc_add_jump` | `step` or `elementId` + `target` | Ends a sequence after its last transition. |
+| `sfc_set_action_association` | `step` + `action` (+ `qualifier`, `time`, `remove`) | Qualifiers N, R, S, L, D, P, SD, DS, SL, P0, P1. A timed qualifier is stored as `L T#2S`. |
+| `sfc_set_initial_step` | `step` | |
+
+`References` lists places in the POU's code that name a renamed or deleted step (`Step.x`,
+`Step.t`); the server does not change them. `edit_plc_object` takes the same operations as
+`sfcOperations`, so a declaration change goes in the same transaction.
+
+What the view shows: an outline of the chart. The initial step is marked, each step lists
+its action associations (qualifier, time, action), step times and entry, main and exit
+actions, then the transition conditions, the branches (alternative or parallel, with each
+branch in turn) and the jumps. Chart rule violations are marked.
+
+What is refused, and why (see [GRAPHICAL_PROBES.md](GRAPHICAL_PROBES.md), section 12):
+
+- Refused, because XAE does not build it: a second initial step or none, a jump to a step
+  that does not exist (also a rename that leaves a jump behind), an empty condition, two
+  steps or two transitions in a row, a timed qualifier without a time, a time written as
+  `L, T#2S`.
+- Refused, because the logic would change: an unknown qualifier (XAE builds it as N).
+- Refused, because no test showed that XAE stores and builds it as written: a removed branch
+  or jump, an element that changes its kind, an element moved into another existing
+  sequence. Make these changes in XAE. The server writes new steps, transitions, jumps,
+  branches and action associations, removes steps, transitions and action associations, and
+  moves elements only into a new branch.
+- Refused unless confirmed: removals (`confirmRemovals=true` in the operation; the tool
+  passes the count).
+- Accepted, and reported by the build: an action association that names an action the POU
+  does not have. XAE stores it unchanged; the name can also be a variable.
+
+The same rules apply when a CFC or SFC body is written whole with
+`write_plc_object_implementation` or with the file tool `write_pou_implementation`.
+`TWINCATMCP_SFC_WRITE_RULE=attribute-values` switches SFC writes back to attribute values only.
+
 ### One edit of declaration and body: `edit_plc_object`
 
 `edit_plc_object` changes the declaration and the implementation of one object as one
 transaction. It takes a new declaration, a new implementation (a whole body) or
 `networkOperations` (FBD/LD; the operations of `edit_plc_object_network`, applied in
-order) or `elementOperations` (FBD/LD; the operations of `edit_plc_network_elements`), and `expectedDeclarationHash` / `expectedImplementationHash` from the read.
+order), `elementOperations` (FBD/LD; the operations of `edit_plc_network_elements`),
+`cfcOperations` (CFC; the operations of `edit_cfc_elements`) or `sfcOperations` (SFC; the
+operations of `edit_sfc_chart`), and `expectedDeclarationHash` / `expectedImplementationHash`
+from the read. A new function block instance for `cfc_add_box` or `add_fb_call` goes into the
+declaration of the same call; the operations are checked against that declaration.
 
 1. Both parts are checked before either is written: hashes, format, rules and removals.
    A refusal writes nothing. `dryRun=true` stops here and returns both previews.

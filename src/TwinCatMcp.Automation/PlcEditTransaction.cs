@@ -47,6 +47,9 @@ public sealed record PlcEditRequest
     public Func<GraphicalEditScope?>? Scope { get; init; }
 
     public int? AllowRemoval { get; init; }
+
+    /// <summary>The removals the operations confirmed themselves (SFC confirmRemovals), read after the body was made.</summary>
+    public Func<int?>? ConfirmedRemovals { get; init; }
     public PlcVerifyMode Verify { get; init; }
     public bool RollbackOnError { get; init; } = true;
     public bool Save { get; init; }

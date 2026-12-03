@@ -544,7 +544,8 @@ public sealed class CfcValidatorTests
     public static TheoryData<string, string, Action<XElement>> EnforcedMutations() => new()
     {
         { "structure", "structure", r => r.Element("XmlArchive")!.Element("TypeList")!.Remove() },
-        { "Id reused", "duplicate-id", r => BodyEdit.Field(Item(r, "16L"), "Id").Value = "15L" },
+        // Two pins with one Id: connections name pins by Id.
+        { "pin Id reused", "duplicate-id", r => BodyEdit.Field(Item(r, "12L"), "Id").Value = "11L" },
         { "Id without L", "lexical", r => BodyEdit.Field(Item(r, "16L"), "Id").Value = "16" },
         { "source is the element, not its pin", "connection", r => BodyEdit.Field(Item(r, "19L"), "SourcePinId").Value = "1L" },
         { "source and destination swapped", "connection", r =>
@@ -560,7 +561,6 @@ public sealed class CfcValidatorTests
         { "input pin without a text", "box-texts", r =>
             BodyEdit.List(BodyEdit.Field(Item(r, "10L"), "Inputs"), "InnerList")
                 .Add(XElement.Parse("""<o t="CFCInputPin"><v n="Bounds">"0, 0, 0, 0"</v><v n="Negated">false</v><v n="Id">25L</v></o>""")) },
-        { "pin with a position", "bounds", r => BodyEdit.Field(Item(r, "11L"), "Bounds").Value = "\"3, 4, 0, 0\"" },
         { "Bounds not four integers", "bounds", r => BodyEdit.Field(Item(r, "10L"), "Bounds").Value = "\"20, 3\"" },
         { "type the catalog lacks", "typelist", r => Item(r, "20L").SetAttributeValue("t", "CFCMadeUpElement") },
     };
@@ -574,6 +574,61 @@ public sealed class CfcValidatorTests
         Assert.Contains(CfcValidator.Validate(mutated), v => v.Rule == rule);
         var result = CfcValidator.Check(body, mutated);
         Assert.True(result.Refused.Any(v => v.Rule == rule), $"{name}: not refused. Refused: {string.Join(" | ", result.Refused)}");
+    }
+
+    /// <summary>What XAE stores, builds and exports unchanged (reaction table, docs/GRAPHICAL_PROBES.md section 11) is a warning, not a refusal.</summary>
+    public static TheoryData<string, string, Action<XElement>> WarnedMutations() => new()
+    {
+        { "text Id reused by an element", "duplicate-id", r => BodyEdit.Field(Item(r, "16L"), "Id").Value = "10L" },
+        { "pin with a position", "bounds", r => BodyEdit.Field(Item(r, "11L"), "Bounds").Value = "\"3, 4, 0, 0\"" },
+        { "text with a position", "bounds", r => BodyEdit.Field(Item(r, "14L"), "Bounds").Value = "\"3, 4, 20, 10\"" },
+        { "one box text too many", "box-texts", r => BodyEdit.List(BodyEdit.Field(Item(r, "10L"), "Texts"), "InnerList")
+            .Add(XElement.Parse("""<o t="CFCText"><v n="Bounds">"0, 0, 0, 0"</v><v n="Text">"extra"</v><v n="Id">40L</v></o>""")) },
+    };
+
+    [Theory]
+    [MemberData(nameof(WarnedMutations))]
+    public void What_XAE_accepts_unchanged_is_a_warning(string name, string rule, Action<XElement> mutate)
+    {
+        var body = Base();
+        var mutated = Edit(body, mutate);
+        var result = CfcValidator.Check(body, mutated);
+        Assert.True(result.Refused.Count == 0, $"{name}: refused: {string.Join(" | ", result.Refused)}");
+        Assert.Contains(result.Warnings, v => v.Rule == rule);
+    }
+
+    [Fact]
+    public void One_box_text_too_few_is_refused_because_XAE_leaves_the_pou_unbound()
+    {
+        var body = Base();
+        var mutated = Edit(body, r => BodyEdit.List(BodyEdit.Field(Item(r, "10L"), "Texts"), "InnerList").Elements().First().Remove());
+        Assert.Contains(CfcValidator.Check(body, mutated).Refused, v => v.Rule == "box-texts" && v.Text.Contains("unbound"));
+    }
+
+    private static string Composer(int id, string[] texts) =>
+        $"""<o t="CFCComposerElement"><o n="Output" t="CFCOutputPin"><v n="Bounds">"0, 0, 0, 0"</v><v n="Negated">false</v><v n="Id">{id + 1}L</v></o>""" +
+        $"""<o n="Inputs" t="CFCItemList"><l2 n="InnerList" cet="CFCInputPin">{Pin("CFCInputPin", id + 2).Replace(" t=\"CFCInputPin\"", "")}{Pin("CFCInputPin", id + 3).Replace(" t=\"CFCInputPin\"", "")}</l2></o>""" +
+        $"""<o n="Texts" t="CFCItemList"><l2 n="InnerList" cet="CFCText">{string.Concat(texts.Select((t, i) => $"<o><v n=\"Bounds\">\"0, 0, 0, 0\"</v><v n=\"Text\">\"{t}\"</v><v n=\"Id\">{id + 4 + i}L</v></o>"))}</l2></o>""" +
+        $"""<v n="Bounds">"60, 20, 0, 0"</v><v n="Id">{id}L</v></o>""";
+
+    private static string Selector(int id, string[] texts) =>
+        $"""<o t="CFCSelectorElement"><o n="Input" t="CFCInputPin"><v n="Bounds">"0, 0, 0, 0"</v><v n="Negated">false</v><v n="Id">{id + 1}L</v></o>""" +
+        $"""<o n="Outputs" t="CFCItemList"><l2 n="InnerList" cet="CFCOutputPin">{Pin("CFCOutputPin", id + 2).Replace(" t=\"CFCOutputPin\"", "")}{Pin("CFCOutputPin", id + 3).Replace(" t=\"CFCOutputPin\"", "")}</l2></o>""" +
+        $"""<o n="Texts" t="CFCItemList"><l2 n="InnerList" cet="CFCText">{string.Concat(texts.Select((t, i) => $"<o><v n=\"Bounds\">\"0, 0, 0, 0\"</v><v n=\"Text\">\"{t}\"</v><v n=\"Id\">{id + 4 + i}L</v></o>"))}</l2></o>""" +
+        $"""<v n="Bounds">"60, 40, 0, 0"</v><v n="Id">{id}L</v></o>""";
+
+    /// <summary>
+    /// Probe 9: a composer's texts are the members, then the type; a selector's the type, then the members. Other
+    /// orders or an empty type did not build or built other logic, so a new or changed one is refused.
+    /// </summary>
+    [Fact]
+    public void Composer_and_selector_texts_must_name_the_structure_as_XAE_builds_it()
+    {
+        Assert.Empty(CfcValidator.Check(Base(), Base(Composer(60, ["a", "b", "ST_Pair"]) + Selector(70, ["ST_Pair", "a", "b"]))).Refused);
+        Assert.Contains(CfcValidator.Check(Base(), Base(Composer(60, ["a", "b", "", "ST_Pair"]))).Refused, v => v.Rule == "composer-texts");
+        Assert.Contains(CfcValidator.Check(Base(), Base(Composer(60, ["a", "b", ""]))).Refused, v => v.Rule == "composer-texts");
+        Assert.Contains(CfcValidator.Check(Base(), Base(Selector(70, ["", "a", "b", "ST_Pair"]))).Refused, v => v.Rule == "selector-texts");
+        Assert.Contains(CfcValidator.Check(Base(), Base(Selector(70, ["", "a", "b"]))).Refused, v => v.Rule == "selector-texts");
     }
 
     [Fact]

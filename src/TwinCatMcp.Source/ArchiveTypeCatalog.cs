@@ -59,6 +59,14 @@ public static class ArchiveTypeCatalog
         ["ProcessValueAccess"] = "{88453c7d-d652-4a27-a1b0-a1953be49a5c}",
         ["SetReset"] = "{24449d48-c96a-49c4-b9d1-a4ea34aedce3}",
         ["SetResetRef"] = "{233bc97c-69fe-4d29-b40e-a9a9b854044e}",
+        // The TypeGuidAttribute of these classes in CFCObject.plugin.dll (the same in 4024.78 and 4026.27). A body that
+        // uses them stayed bound, built and exported on both builds (docs/GRAPHICAL_PROBES.md, section 11).
+        ["CFCComposerElement"] = "{a4751422-6e5b-4ae2-a4e0-8fff1adc15a8}",
+        ["CFCSelectorElement"] = "{f7f87748-4e00-446f-a611-911d09ba7bcc}",
+        ["CFCSourceConnectionMark"] = "{cfa51168-a508-4d4f-a62d-d65bd44a895b}",
+        ["CFCSinkConnectionMark"] = "{9e94943e-4951-4da7-a4e2-1f1bb71a6228}",
+        // The pin of a VAR_IN_OUT: XAE stored it with this GUID after a PLCopen import of a box with an in-out pin (both builds).
+        ["CFCInOutPin"] = "{1570565e-4cd5-490e-9211-f9985790d5db}",
 
         // SFC, and the value types of SFC attributes. Captured from XAE 3.1.4024.78 and 3.1.4026.27 (the probe fixtures).
         ["SFCImplementationObject"] = "{74f81948-1328-492c-b6c1-a9ea72048b28}",

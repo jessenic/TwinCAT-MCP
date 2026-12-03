@@ -8,7 +8,8 @@ namespace TwinCatMcp.Source;
 public enum SfcWriteMode
 {
     /// <summary>The default: <see cref="SfcValidator"/> on the old and new body, differential, with the removal guard.
-    /// A write may add, remove and move steps, transitions, branches, jumps and actions when the chart stays valid.</summary>
+    /// A write may make the structural changes XAE was shown to build (<see cref="SfcValidator.UnprovenChanges"/>)
+    /// when the chart stays valid.</summary>
     Validated,
 
     /// <summary>The earlier rule, kept as a fallback in case XAE rejects structure the server generates: the chart's

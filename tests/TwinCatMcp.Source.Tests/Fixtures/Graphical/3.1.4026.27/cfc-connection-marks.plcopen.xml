@@ -1,0 +1,190 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0200">
+  <fileHeader companyName="vendor" productName="TwinCAT PLC Control" productVersion="3.5.21.61" creationDateTime="2026-01-01T00:00:00" />
+  <contentHeader name="Plc1" modificationDateTime="2026-01-01T00:00:00">
+    <coordinateInfo>
+      <fbd>
+        <scaling x="1" y="1" />
+      </fbd>
+      <ld>
+        <scaling x="1" y="1" />
+      </ld>
+      <sfc>
+        <scaling x="1" y="1" />
+      </sfc>
+    </coordinateInfo>
+    <addData>
+      <data name="http://www.3s-software.com/plcopenxml/projectinformation" handleUnknown="implementation">
+        <ProjectInformation />
+      </data>
+    </addData>
+  </contentHeader>
+  <types>
+    <dataTypes />
+    <pous>
+      <pou name="PRG_Mark" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="bA">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bX">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bOut1">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="nB">
+              <type>
+                <INT />
+              </type>
+            </variable>
+            <variable name="nY">
+              <type>
+                <INT />
+              </type>
+            </variable>
+            <variable name="stIn">
+              <type>
+                <derived name="ST_Pair" />
+              </type>
+            </variable>
+            <variable name="stOut">
+              <type>
+                <derived name="ST_Pair" />
+              </type>
+            </variable>
+            <addData>
+              <data name="http://www.3s-software.com/plcopenxml/interfaceasplaintext" handleUnknown="implementation">
+                <InterfaceAsPlainText>
+                  <xhtml xmlns="http://www.w3.org/1999/xhtml">PROGRAM PRG_Mark
+VAR
+	bA : BOOL;
+	bX : BOOL;
+	bOut1 : BOOL;
+	nB : INT;
+	nY : INT;
+	stIn : ST_Pair;
+	stOut : ST_Pair;
+END_VAR
+</xhtml>
+                </InterfaceAsPlainText>
+              </data>
+            </addData>
+          </localVars>
+        </interface>
+        <body>
+          <ST>
+            <xhtml xmlns="http://www.w3.org/1999/xhtml" />
+          </ST>
+          <addData>
+            <data name="http://www.3s-software.com/plcopenxml/cfc" handleUnknown="implementation">
+              <CFC>
+                <inVariable localId="0">
+                  <position x="0" y="0" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>bA</expression>
+                </inVariable>
+                <connector localId="2" name="">
+                  <position x="0" y="0" />
+                  <connectionPointIn>
+                    <connection refLocalId="0" formalParameter="bA" />
+                  </connectionPointIn>
+                </connector>
+                <vendorElement localId="1">
+                  <position x="100" y="0" />
+                  <alternativeText>
+                    <xhtml xmlns="http://www.w3.org/1999/xhtml">m1</xhtml>
+                  </alternativeText>
+                  <inputVariables>
+                    <variable formalParameter="m1">
+                      <connectionPointIn>
+                        <relPosition x="0" y="0" />
+                        <connection refLocalId="2" />
+                      </connectionPointIn>
+                    </variable>
+                  </inputVariables>
+                  <addData>
+                    <data name="http://www.3s-software.com/plcopenxml/cfcelementtype" handleUnknown="implementation">
+                      <ElementType xmlns="">sourceConnectionMark</ElementType>
+                    </data>
+                  </addData>
+                </vendorElement>
+                <vendorElement localId="3">
+                  <position x="0" y="80" />
+                  <alternativeText>
+                    <xhtml xmlns="http://www.w3.org/1999/xhtml">m1</xhtml>
+                  </alternativeText>
+                  <outputVariables>
+                    <variable formalParameter="m1">
+                      <connectionPointOut>
+                        <expression />
+                      </connectionPointOut>
+                    </variable>
+                  </outputVariables>
+                  <addData>
+                    <data name="http://www.3s-software.com/plcopenxml/cfcelementtype" handleUnknown="implementation">
+                      <ElementType xmlns="">sinkConnectionMark</ElementType>
+                    </data>
+                  </addData>
+                </vendorElement>
+                <connector localId="5" name="">
+                  <position x="0" y="0" />
+                  <connectionPointIn>
+                    <connection refLocalId="3" formalParameter="m1" />
+                  </connectionPointIn>
+                </connector>
+                <outVariable localId="4" executionOrderId="1">
+                  <position x="100" y="80" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                    <connection refLocalId="5" />
+                  </connectionPointIn>
+                  <expression>bOut1</expression>
+                </outVariable>
+              </CFC>
+            </data>
+          </addData>
+        </body>
+        <addData>
+          <data name="http://www.3s-software.com/plcopenxml/interfaceasplaintext" handleUnknown="implementation">
+            <InterfaceAsPlainText>
+              <xhtml xmlns="http://www.w3.org/1999/xhtml">PROGRAM PRG_Mark
+VAR
+	bA : BOOL;
+	bX : BOOL;
+	bOut1 : BOOL;
+	nB : INT;
+	nY : INT;
+	stIn : ST_Pair;
+	stOut : ST_Pair;
+END_VAR
+</xhtml>
+            </InterfaceAsPlainText>
+          </data>
+          <data name="http://www.3s-software.com/plcopenxml/objectid" handleUnknown="discard">
+            <ObjectId>9ddf7a5d-5bb3-492c-9cb3-c52093cf0e1d</ObjectId>
+          </data>
+        </addData>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations />
+  </instances>
+  <addData>
+    <data name="http://www.3s-software.com/plcopenxml/projectstructure" handleUnknown="discard">
+      <ProjectStructure>
+        <Object Name="PRG_Mark" ObjectId="9ddf7a5d-5bb3-492c-9cb3-c52093cf0e1d" />
+      </ProjectStructure>
+    </data>
+  </addData>
+</project>

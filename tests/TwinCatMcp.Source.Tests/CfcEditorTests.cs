@@ -438,7 +438,8 @@ public sealed class CfcEditorTests
         static XElement ById(XElement r, long id) => r.Descendants("o").First(o => o.Elements("v").Any(v => (string?)v.Attribute("n") == "Id" && v.Value == id + "L"));
         static XElement Items(XElement r) => r.Descendants("l2").First(l => (string?)l.Attribute("n") == "InnerList" && (string?)l.Parent?.Attribute("n") == "Items");
         static CfcDocument Doc(XElement r) => CfcDocument.Parse(GraphicalXml.Serialize(r));
-        yield return ("duplicate Id", r => BodyEdit.Field(ById(r, Doc(r).Elements.Single(e => e.Text == "bY").Id), "Id").Value = Doc(r).Elements.Single(e => e.Text == "bX").Id + "L");
+        // Two pins with one Id (an Id shared by an element and a text XAE accepts unchanged: a warning).
+        yield return ("duplicate pin Id", r => BodyEdit.Field(ById(r, Doc(r).Elements.Single(e => e.Text == "bY").Outputs[0].Id), "Id").Value = Doc(r).Elements.Single(e => e.Text == "bX").Outputs[0].Id + "L");
         yield return ("Id without L", r => BodyEdit.Field(ById(r, Doc(r).Elements.Single(e => e.Text == "bY").Id), "Id").Value = "77");
         yield return ("connection from an input pin", r =>
         {
@@ -460,7 +461,8 @@ public sealed class CfcEditorTests
         yield return ("box text removed", r => BodyEdit.List(BodyEdit.Field(ById(r, Doc(r).Elements.Single(e => e.Text == "AND").Id), "Texts"), "InnerList").Elements().First().Remove());
         yield return ("wrong TypeList GUID", r => r.Descendants("Type").First(t => (string?)t.Attribute("n") == "CFCConnection").Value = "{00000000-0000-0000-0000-000000000000}");
         yield return ("Bounds of three numbers", r => BodyEdit.Field(ById(r, Doc(r).Elements.Single(e => e.Text == "AND").Id), "Bounds").Value = "\"1, 2, 3\"");
-        yield return ("pin with a position", r => BodyEdit.Field(ById(r, Doc(r).Elements.Single(e => e.Text == "AND").Inputs[0].Id), "Bounds").Value = "\"4, 4, 0, 0\"");
+        // A pin with a position XAE stores and builds unchanged (a warning); a connection from a pin that does not exist is refused.
+        yield return ("connection from a pin that does not exist", r => BodyEdit.Field(ById(r, Doc(r).Connections[0].Id), "SourcePinId").Value = "4445L");
         yield return ("connection to a pin that does not exist", r => BodyEdit.Field(ById(r, Doc(r).Connections[0].Id), "DestPinId").Value = "4444L");
     }
 

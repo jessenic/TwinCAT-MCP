@@ -264,7 +264,9 @@ public static class AutomationTools
         [Description("With toFile: absolute local path of the directory for the files (created if missing; not a TwinCAT/Windows system folder, no network or \\\\?\\ path). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
         [Description("Return ImplementationView for graphical bodies. Default true; set false to save output when only the XML is needed.")] bool includeView = true,
         [Description("Return whole-body graphical XML inline even when it is longer than the inline limit (50,000 characters). Default false: Notice then says how to read it by network or as a file.")] bool inlineLargeBody = false,
-        [Description("FBD/LD only: also return Elements, the assignments, coils, boxes, pins and operands with the Ids that edit_plc_network_elements takes (of the selected network only, when network= is given). Default false.")] bool listElements = false,
+        [Description("Also return the elements with the Ids the edit tools take. FBD/LD: Elements, the assignments, coils, boxes, pins and operands for edit_plc_network_elements " +
+            "(of the selected network only, when network= is given). CFC: CfcElements, each element with its Id, kind, execution number, text, position and pins with their connections, " +
+            "for edit_cfc_elements. SFC: SfcElements, the steps, transitions, branches, jumps and action associations with Id and place, for edit_sfc_chart. Default false.")] bool listElements = false,
         CancellationToken cancellationToken = default)
     {
         var result = await session.ReadPlcObjectCodeAsync(treePath, cancellationToken);
@@ -286,6 +288,8 @@ public static class AutomationTools
             Body = shaped.Body,
             Notice = shaped.Notice,
             Elements = shaped.Elements,
+            CfcElements = shaped.CfcElements,
+            SfcElements = shaped.SfcElements,
         });
     }
 
@@ -371,8 +375,11 @@ public static class AutomationTools
         "A graphical write makes XAE reload the whole POU file from disk; the tool saves pending text of that file first, compares every other " +
         "member (actions, methods, properties) before and after, writes back text that reverted and fails if something could not be put back. " +
         GraphicalChecksNote +
-        "Write status by language: FBD and LD are checked as above. CFC is checked for Ids, connections, box texts and removals; the meaning of execution order " +
-        "and of some element kinds is not yet confirmed, so build after a CFC write. SFC: only attribute values of the stored chart may change (step names, transition conditions, flags; each change is listed in Warnings); a body that adds or removes a step, transition, branch, jump or action is refused. " +
+        "Write status by language: FBD and LD are checked as above. CFC is checked for Ids, pins, connections, box, composer and selector texts and removals " +
+        "(what XAE accepts unchanged is a warning; the execution order is the position in the element list). SFC is checked as a chart (one initial step, " +
+        "steps and transitions alternate, jumps name existing steps, action qualifiers and times); a write may add steps, transitions, jumps, branches and " +
+        "action associations, remove steps, transitions and action associations (with allowRemoval), and move elements into a new branch. Other structural " +
+        "changes (a removed branch or jump, an element moved into an existing sequence) are refused: make them in XAE. EditCfcElements and EditSfcChart do these edits by Id. " +
         "If the object's file cannot be determined, a graphical write is refused (the other members of the POU could not be protected). " +
         "The write changes the IDE's project only: run SaveProject to put it on disk. " +
         "PLCopen XML (ImportPlcObject) is the route for new objects and for moving objects between projects, not for editing an existing diagram: " +
@@ -537,7 +544,9 @@ public static class AutomationTools
     }
 
     [McpServerTool, Description("Changes the declaration and the implementation of ONE PLC object as one transaction. Give a new declaration, a new implementation " +
-        "(the whole body: ST or graphical XML) or networkOperations (FBD/LD: replace, insert or delete networks, applied in order), or a declaration with either. " +
+        "(the whole body: ST or graphical XML), networkOperations (FBD/LD: replace, insert or delete networks, applied in order), elementOperations (FBD/LD, as " +
+        "edit_plc_network_elements), cfcOperations (CFC, as edit_cfc_elements) or sfcOperations (SFC, as edit_sfc_chart), or a declaration with one of them. " +
+        "A new function block instance for cfc_add_box or add_fb_call goes into the declaration of the same call. " +
         "Pass expectedDeclarationHash and expectedImplementationHash from the read. " +
         "Steps: both parts are checked first (hashes, format, rules, removals), so a refusal writes nothing; one backup holds the object and all its parts (BackupPath); " +
         "the declaration is written first, then the implementation, each through the verified write (read-back, file check, other members protected); both are read back. " +
@@ -561,6 +570,8 @@ public static class AutomationTools
         [Description("Absolute path of a strict UTF-8 file with the new implementation, instead of newImplementationText.")] string? newImplementationTextFile = null,
         [Description("FBD/LD only: network operations applied in order to the current body, instead of a whole body. Each names its network by networkId (recommended, with expectedNetworkHash) or network.")] PlcNetworkOperation[]? networkOperations = null,
         [Description("FBD/LD only: the operations of edit_plc_network_elements (rename_operand, set_pin_modifier, add_fb_call, ...), applied in order to the current body. Types and instances are checked against the new declaration when one is given.")] TwinCatMcp.Source.NwlElementOperation[]? elementOperations = null,
+        [Description("CFC only: the operations of edit_cfc_elements (cfc_add_box, cfc_connect, cfc_delete_element, ...), applied in order to the current body. Instances are checked against the new declaration when one is given.")] TwinCatMcp.Source.CfcElementOperation[]? cfcOperations = null,
+        [Description("SFC only: the operations of edit_sfc_chart (sfc_add_step_transition, sfc_rename_step, sfc_add_branch, ...), applied in order to the current chart.")] TwinCatMcp.Source.SfcOperation[]? sfcOperations = null,
         [Description("DeclarationHash from the read. A different current hash is a conflict and nothing is written.")] string? expectedDeclarationHash = null,
         [Description("ImplementationHash (Body.BodyHash for a graphical body) from the read. A different current hash is a conflict and nothing is written.")] string? expectedImplementationHash = null,
         [Description("FBD/LD/CFC: the number of removals the implementation may make, as RemovalCount from a dry run.")] int? allowRemoval = null,
@@ -574,11 +585,15 @@ public static class AutomationTools
             : TwinCatMcp.Source.ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile));
         var body = newImplementationText is null && newImplementationTextFile is null ? null
             : TwinCatMcp.Source.ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile));
-        if ((body is not null ? 1 : 0) + (networkOperations is { Length: > 0 } ? 1 : 0) + (elementOperations is { Length: > 0 } ? 1 : 0) > 1)
-            throw new ArgumentException("Give one of a new implementation, networkOperations or elementOperations.");
-        if (declaration is null && body is null && networkOperations is not { Length: > 0 } && elementOperations is not { Length: > 0 })
-            throw new ArgumentException("Give newDeclarationText, newImplementationText, networkOperations or elementOperations (or their file variants).");
+        var bodyKinds = (body is not null ? 1 : 0) + (networkOperations is { Length: > 0 } ? 1 : 0) + (elementOperations is { Length: > 0 } ? 1 : 0) +
+                        (cfcOperations is { Length: > 0 } ? 1 : 0) + (sfcOperations is { Length: > 0 } ? 1 : 0);
+        if (bodyKinds > 1)
+            throw new ArgumentException("Give one of a new implementation, networkOperations, elementOperations, cfcOperations or sfcOperations.");
+        if (declaration is null && bodyKinds == 0)
+            throw new ArgumentException("Give newDeclarationText, newImplementationText, networkOperations, elementOperations, cfcOperations or sfcOperations (or their file variants).");
         var elementOps = elementOperations is { Length: > 0 } ? TwinCatMcp.Source.NwlEditor.Normalize(elementOperations) : null;
+        var cfcOps = cfcOperations is { Length: > 0 } ? TwinCatMcp.Source.CfcEditor.Normalize(cfcOperations) : null;
+        var sfcOps = sfcOperations is { Length: > 0 } ? TwinCatMcp.Source.SfcEditor.Normalize(sfcOperations) : null;
         var mode = PlcEditTransaction.ParseVerify(verify);
 
         IReadOnlyList<PlcNetworkOperation>? operations = null;
@@ -598,7 +613,11 @@ public static class AutomationTools
         TwinCatMcp.Source.GraphicalEditScope? scope = null;
         var hints = new List<string>();
         TwinCatMcp.Source.NwlEditResult? elementEdit = null;
-        var symbols = elementOps is null ? null : await PlcSymbolContexts.ForObjectAsync(session, index, treePath, declaration, cancellationToken);
+        TwinCatMcp.Source.CfcEditResult? cfcEdit = null;
+        TwinCatMcp.Source.SfcEditResult? sfcEdit = null;
+        var declarations = elementOps is null && cfcOps is null ? null : await PlcSymbolContexts.DeclarationsAsync(session, treePath, declaration, cancellationToken);
+        var symbols = declarations is null ? null : PlcSymbolContexts.ForDeclarations(declarations, index);
+        var sfcCode = sfcOps is null ? null : PlcChartElementTools.SfcCode(index, treePath);
         var request = new PlcEditRequest
         {
             Declaration = declaration,
@@ -616,6 +635,16 @@ public static class AutomationTools
                     scope = elementEdit.Scope;
                     return elementEdit.Body;
                 }
+                : cfcOps is not null ? current =>
+                {
+                    cfcEdit = PlcChartElementTools.ApplyCfc(treePath, current, cfcOps, symbols!, PlcChartElementTools.JoinDeclarations(declarations!));
+                    return cfcEdit.Body;
+                }
+                : sfcOps is not null ? current =>
+                {
+                    sfcEdit = PlcChartElementTools.ApplySfc(treePath, current, sfcOps, sfcCode);
+                    return sfcEdit.Body;
+                }
                 : null,
             ImplementationPrecondition = operations is not null ? current => PlcEditTransaction.CheckNetworks(current, operations)
                 : elementOps is not null ? current => PlcNetworkElementTools.CheckNetworks(current, elementOps)
@@ -624,6 +653,8 @@ public static class AutomationTools
             ExpectedDeclarationHash = expectedDeclarationHash,
             ExpectedImplementationHash = expectedImplementationHash,
             AllowRemoval = allowRemoval,
+            // SFC operations confirm their removals themselves (confirmRemovals).
+            ConfirmedRemovals = sfcOps is null ? null : () => sfcEdit?.RemovalCount is > 0 ? sfcEdit.RemovalCount : null,
             Verify = mode,
             RollbackOnError = rollbackOnError,
             Save = save,
@@ -634,11 +665,19 @@ public static class AutomationTools
             result = result with { Warnings = [.. hints, .. result.Warnings ?? []] };
         if (elementEdit is not null)
             result = result with { Notes = elementEdit.Notes, Unchecked = elementEdit.Unchecked.Count > 0 ? elementEdit.Unchecked : null };
+        if (cfcEdit is not null)
+            result = result with
+            {
+                Notes = [.. cfcEdit.Notes, .. cfcEdit.NewElementIds.Count > 0 ? [$"New element Ids: {string.Join(", ", cfcEdit.NewElementIds)}."] : Array.Empty<string>()],
+                Unchecked = cfcEdit.Unchecked.Count > 0 ? cfcEdit.Unchecked : null,
+            };
+        if (sfcEdit is not null)
+            result = result with { Notes = [.. sfcEdit.Notes, .. sfcEdit.References.Select(r => "Reference (not changed): " + r)] };
         // Large previous texts go to files, as for the single-part writes.
         result = result with
         {
             Declaration = result.Declaration is null ? null : PreviousToFile(result.Declaration, treePath, "declaration", toFile: newDeclarationTextFile is not null),
-            Implementation = result.Implementation is null ? null : PreviousToFile(result.Implementation, treePath, "implementation", toFile: newImplementationTextFile is not null || operations is not null || elementOps is not null),
+            Implementation = result.Implementation is null ? null : PreviousToFile(result.Implementation, treePath, "implementation", toFile: newImplementationTextFile is not null || operations is not null || elementOps is not null || cfcOps is not null || sfcOps is not null),
         };
         safety.RecordOutcome("EditPlcObject", treePath, PlcWriteProtocol.AuditDetails(dryRun,
             result.Implementation?.Sha256Before ?? result.Declaration?.Sha256Before, result.ImplementationHash ?? result.DeclarationHash, result.BackupPath,

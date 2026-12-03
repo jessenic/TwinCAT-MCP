@@ -1,0 +1,168 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0200">
+  <fileHeader companyName="vendor" productName="TwinCAT PLC Control" productVersion="3.5.13.21" creationDateTime="2026-01-01T00:00:00" />
+  <contentHeader name="Plc1" modificationDateTime="2026-01-01T00:00:00">
+    <coordinateInfo>
+      <fbd>
+        <scaling x="1" y="1" />
+      </fbd>
+      <ld>
+        <scaling x="1" y="1" />
+      </ld>
+      <sfc>
+        <scaling x="1" y="1" />
+      </sfc>
+    </coordinateInfo>
+    <addData>
+      <data name="http://www.3s-software.com/plcopenxml/projectinformation" handleUnknown="implementation">
+        <ProjectInformation />
+      </data>
+    </addData>
+  </contentHeader>
+  <types>
+    <dataTypes />
+    <pous>
+      <pou name="PRG_SelC" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="bA">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bX">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bOut1">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="nB">
+              <type>
+                <INT />
+              </type>
+            </variable>
+            <variable name="nY">
+              <type>
+                <INT />
+              </type>
+            </variable>
+            <variable name="stIn">
+              <type>
+                <derived name="ST_Pair" />
+              </type>
+            </variable>
+            <variable name="stOut">
+              <type>
+                <derived name="ST_Pair" />
+              </type>
+            </variable>
+          </localVars>
+        </interface>
+        <body>
+          <ST>
+            <xhtml xmlns="http://www.w3.org/1999/xhtml" />
+          </ST>
+          <addData>
+            <data name="http://www.3s-software.com/plcopenxml/cfc" handleUnknown="implementation">
+              <CFC>
+                <inVariable localId="0">
+                  <position x="0" y="0" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>stIn</expression>
+                </inVariable>
+                <connector localId="2" name="">
+                  <position x="0" y="0" />
+                  <connectionPointIn>
+                    <connection refLocalId="0" formalParameter="stIn" />
+                  </connectionPointIn>
+                </connector>
+                <vendorElement localId="1">
+                  <position x="100" y="0" />
+                  <alternativeText>
+                    <xhtml xmlns="http://www.w3.org/1999/xhtml">ST_Pair</xhtml>
+                  </alternativeText>
+                  <inputVariables>
+                    <variable formalParameter="ST_Pair">
+                      <connectionPointIn>
+                        <relPosition x="0" y="0" />
+                        <connection refLocalId="2" />
+                      </connectionPointIn>
+                    </variable>
+                  </inputVariables>
+                  <outputVariables>
+                    <variable formalParameter="a">
+                      <connectionPointOut>
+                        <relPosition x="0" y="0" />
+                        <expression />
+                      </connectionPointOut>
+                    </variable>
+                    <variable formalParameter="b">
+                      <connectionPointOut>
+                        <relPosition x="0" y="1" />
+                        <expression />
+                      </connectionPointOut>
+                    </variable>
+                  </outputVariables>
+                  <addData>
+                    <data name="http://www.3s-software.com/plcopenxml/cfcelementtype" handleUnknown="implementation">
+                      <ElementType xmlns="">selector</ElementType>
+                    </data>
+                  </addData>
+                </vendorElement>
+                <connector localId="4" name="">
+                  <position x="0" y="0" />
+                  <connectionPointIn>
+                    <connection refLocalId="1" formalParameter="a" />
+                  </connectionPointIn>
+                </connector>
+                <outVariable localId="3" executionOrderId="1">
+                  <position x="250" y="0" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                    <connection refLocalId="4" />
+                  </connectionPointIn>
+                  <expression>bX</expression>
+                </outVariable>
+                <connector localId="6" name="">
+                  <position x="0" y="0" />
+                  <connectionPointIn>
+                    <connection refLocalId="1" formalParameter="b" />
+                  </connectionPointIn>
+                </connector>
+                <outVariable localId="5" executionOrderId="2">
+                  <position x="250" y="40" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                    <connection refLocalId="6" />
+                  </connectionPointIn>
+                  <expression>nY</expression>
+                </outVariable>
+              </CFC>
+            </data>
+          </addData>
+        </body>
+        <addData>
+          <data name="http://www.3s-software.com/plcopenxml/objectid" handleUnknown="discard">
+            <ObjectId>9a1d11a0-5437-4781-af27-a9fea8a98a21</ObjectId>
+          </data>
+        </addData>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations />
+  </instances>
+  <addData>
+    <data name="http://www.3s-software.com/plcopenxml/projectstructure" handleUnknown="discard">
+      <ProjectStructure>
+        <Object Name="PRG_SelC" ObjectId="9a1d11a0-5437-4781-af27-a9fea8a98a21" />
+      </ProjectStructure>
+    </data>
+  </addData>
+</project>

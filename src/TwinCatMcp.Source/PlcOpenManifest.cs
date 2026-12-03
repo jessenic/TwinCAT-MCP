@@ -209,8 +209,10 @@ public sealed record PlcOpenManifest(string Path, long Bytes, string Sha256, IRe
     /// </summary>
     private static string? StText(XElement owner)
     {
-        var st = owner.Elements().FirstOrDefault(e => e.Name.LocalName == "body")?.Elements().FirstOrDefault(e => e.Name.LocalName == "ST");
-        if (st is null)
+        var body = owner.Elements().FirstOrDefault(e => e.Name.LocalName == "body");
+        var st = body?.Elements().FirstOrDefault(e => e.Name.LocalName == "ST");
+        // The empty ST element before a CFC or SFC in addData is not an ST body.
+        if (st is null || LanguageOf(body) != "ST")
             return null;
         return st.Elements().FirstOrDefault(e => e.Name.LocalName == "xhtml")?.Value ?? st.Value;
     }
@@ -220,7 +222,12 @@ public sealed record PlcOpenManifest(string Path, long Bytes, string Sha256, IRe
         var first = body?.Elements().FirstOrDefault();
         if (first is null)
             return null;
-        // TwinCAT keeps CFC in an addData element of an empty body.
+        // TwinCAT keeps CFC in an addData element of the body. XAE's own export puts an empty ST element before it,
+        // so a CFC or SFC in addData decides the language, wherever it is.
+        var vendor = body!.Elements().Where(e => e.Name.LocalName == "addData")
+            .SelectMany(a => a.Descendants()).FirstOrDefault(e => e.Name.LocalName is "CFC" or "SFC");
+        if (vendor is not null)
+            return vendor.Name.LocalName;
         if (first.Name.LocalName == "addData")
             return first.Descendants().FirstOrDefault(e => e.Name.LocalName is "CFC" or "SFC")?.Name.LocalName ?? "addData";
         return first.Name.LocalName;

@@ -37,7 +37,8 @@ public sealed partial class GraphicalProbeE2eTests
             b.Network(b.Assign([("bOut2", 0)], b.Operator("AND", "And", [b.Operator("OR", "Or", [b.Operand("bC"), b.Operand("bD")], [0, 0]), b.Operand("bE")], [0, 0]))),
             b.Network(b.Assign([("bOut3", 2)], b.Operand("bA"))),
             b.Network(b.Assign([("bOut4", 0)], b.FunctionBlock("TON", "fbT", [("IN", "BOOL"), ("PT", "TIME")], [b.Operand("bA"), b.Operand("T#1S", type: "TIME")],
-                [("Q", "BOOL"), ("ET", "TIME")], [null, b.OperandFields(null, "", lvalue: true)], [0, 0]))),
+                // An ET output operand with no name keeps the POU out of the 4024 compile (docs/GRAPHICAL_PROBES.md, section 13), so 4024 wires ET to tEt.
+                [("Q", "BOOL"), ("ET", "TIME")], [null, CfcBuilder.LegacyBuild ? b.Target("tEt", 0, "TIME") : b.OperandFields(null, "", lvalue: true)], [0, 0]))),
             b.Network(b.Assign([("bOut5", 0)], b.Operand("bB")), label: "lblEnd"),
         ]);
     }

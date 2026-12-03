@@ -452,7 +452,46 @@ public sealed class SfcValidatorTests
         Assert.Equal(5, check.RemovalCount); // 2 steps, 1 transition, 1 branch, 1 action association
         Assert.Contains(check.Removals, r => r.Contains("StepD") && r.Contains("StepE"));
         Assert.Contains(check.Removals, r => r.Contains("action associations"));
-        Assert.Null(GraphicalWriteGuard.Check(body, cut, allowRemoval: 5).Refusal);
+        // Confirming the count is not enough: no probe showed XAE builds a chart whose branch was removed this way.
+        var confirmed = GraphicalWriteGuard.Check(body, cut, allowRemoval: 5);
+        Assert.NotNull(confirmed.Refusal);
+        Assert.Contains("Removing a branch is not proven", confirmed.Refusal);
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void A_removed_action_association_passes_once_the_count_is_confirmed(string build)
+    {
+        var body = Sfc.Fixture(build, "sfc-all-constructs");
+        var cut = BodyEdit.Apply(body, r =>
+        {
+            var association = Sfc.Objects(r, "SFCActionAssociation").Single();
+            var list = association.Parent!;
+            association.Remove();
+            list.RemoveNodes();
+            list.Attribute("cet")?.Remove();
+        });
+        Assert.NotNull(GraphicalWriteGuard.Check(body, cut).Refusal);
+        Assert.Null(GraphicalWriteGuard.Check(body, cut, allowRemoval: 1).Refusal);
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void A_step_moved_into_an_existing_branch_is_refused_as_unproven(string build)
+    {
+        var body = Sfc.Fixture(build, "sfc-all-constructs");
+        var moved = BodyEdit.Apply(body, r =>
+        {
+            var root = r.Descendants("o").First(o => (string?)o.Attribute("n") == "Root").Elements("o").First().Elements("l2").First().Elements("o").ToList();
+            // The last step of the main sequence goes to the end of the first segment of an existing branch.
+            var step = root.Last(o => Sfc.TypeOf(o) == "SFCStep");
+            var segment = Sfc.Objects(r, "SFCSegment").First(s => s.Ancestors("o").Any(a => Sfc.TypeOf(a) == "SFCBranch"));
+            var target = segment.Descendants("l2").First();
+            step.Remove();
+            target.Add(step);
+        });
+        var unproven = SfcValidator.UnprovenChanges(GraphicalXml.Parse(body), GraphicalXml.Parse(moved));
+        Assert.Contains(unproven, v => v.Rule == "unproven-change" && v.Message.Contains("moved from") && v.Message.Contains("sfc_add_branch"));
     }
 
     [Theory]

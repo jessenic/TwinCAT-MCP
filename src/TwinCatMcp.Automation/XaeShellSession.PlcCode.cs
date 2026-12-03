@@ -18,6 +18,12 @@ public sealed record PlcCodeWriteOptions(bool DryRun = false, bool AllowInputMis
     /// <summary>A further check on the current text (a network operation's network Id and hash); a conflict stops the write.</summary>
     public Func<string, PlcWriteConflict?>? Precondition { get; init; }
 
+    /// <summary>
+    /// The removals an operation confirmed itself (an SFC operation with confirmRemovals), read after the new text was
+    /// made; used when <see cref="AllowRemoval"/> is not given.
+    /// </summary>
+    public Func<int?>? ConfirmedRemovals { get; init; }
+
     /// <summary>On a read-back mismatch, write the text from before back (opt-in; the default reports both diffs and the backup).</summary>
     public bool RestoreOnMismatch { get; init; }
 
@@ -290,8 +296,8 @@ public sealed partial class XaeShellSession
 
                     // Rules of the format (FBD/LD and CFC), checked on the stored and the new body: only what this
                     // write introduces is refused, so an unrelated edit of a body with a known oddity is possible.
-                    // SFC: there are no structural rules yet, so only attribute values of the stored chart may change
-                    // (SfcWriteRule); a write that adds or removes a step, transition or action is refused.
+                    // SFC: SfcValidator checks the chart and refuses structural changes no probe has shown XAE to build
+                    // (SfcValidator.UnprovenChanges); SfcWriteRule can switch back to attribute values only.
                     // The server repairs what it can derive in the inserted or changed parts, and refuses a body
                     // that lost networks, boxes, operands, inputs, CFC elements or connections unless the caller
                     // passed the removal count.
@@ -299,7 +305,7 @@ public sealed partial class XaeShellSession
                     if (!options.Restore)
                     {
                         var declaration = newFormat == "CFC" ? ReadAspect(item, implementation: false) : null;
-                        var guard = GraphicalWriteGuard.Check(previous, newText, options.Scope?.Invoke(), options.AllowRemoval, options.AllowInputMismatch, declaration);
+                        var guard = GraphicalWriteGuard.Check(previous, newText, options.Scope?.Invoke(), options.AllowRemoval ?? options.ConfirmedRemovals?.Invoke(), options.AllowInputMismatch, declaration);
                         warnings.AddRange(guard.Warnings);
                         repairs = guard.Repairs.Count > 0 ? guard.Repairs : null;
                         removals = guard.Removals.Count > 0 ? guard.Removals : null;

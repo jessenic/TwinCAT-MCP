@@ -12,6 +12,12 @@ namespace TwinCatMcp.Source;
 /// Bounds. Like <see cref="NwlValidator"/> the check is differential: a body TwinCAT wrote with dangling connections,
 /// a sentinel Id or overlapping elements can still be edited, and only what the edit introduces is refused.
 /// The edit operations are in <see cref="CfcEditor"/>; the only repair here is the TypeList.
+///
+/// Which rule refuses and which only warns follows XAE's reaction table (docs/GRAPHICAL_PROBES.md, section 11):
+/// refused is what XAE does not store, leaves unbound, or turns into other logic (a box with too few texts, a type
+/// the catalog lacks, two pins with one Id, a composer or selector whose texts do not name the structure); a warning
+/// is what XAE stores, builds and exports unchanged (non-zero bounds of pins and texts, an extra box text, an Id shared
+/// by an element and a text, overlapping elements).
 /// </summary>
 public static class CfcValidator
 {
@@ -25,8 +31,9 @@ public static class CfcValidator
         ["Access"] = 'w', ["KindOfCall"] = 'w', ["SetReset"] = 'w', ["SetResetRef"] = 'w',
     };
 
-    private static readonly HashSet<string> InputPins = new(StringComparer.Ordinal) { "CFCInputPin", "CFCInputPinWithSetReset" };
-    private static readonly HashSet<string> OutputPins = new(StringComparer.Ordinal) { "CFCOutputPin" };
+    // An in-out pin (VAR_IN_OUT) takes a connection and passes the variable on, so it counts on both sides.
+    private static readonly HashSet<string> InputPins = new(StringComparer.Ordinal) { "CFCInputPin", "CFCInputPinWithSetReset", "CFCInOutPin" };
+    private static readonly HashSet<string> OutputPins = new(StringComparer.Ordinal) { "CFCOutputPin", "CFCInOutPin" };
 
     /// <summary>Objects TwinCAT stores with zero bounds: the position comes from the element they belong to.</summary>
     private static readonly HashSet<string> ZeroBounds = new(StringComparer.Ordinal)
@@ -135,7 +142,8 @@ public static class CfcValidator
                 else if (n == "Bounds" && !BoundsForm.IsMatch(value))
                     Add("bounds", GraphicalRuleAction.Enforce, o, "form", $"Bounds is {value}; it must be four integers in quotes, \"x, y, width, height\".");
                 else if (n == "Bounds" && type is not null && ZeroBounds.Contains(type) && value != NoBounds)
-                    Add("bounds", GraphicalRuleAction.Enforce, o, "zero", $"a {type} has Bounds {value}; TwinCAT stores {NoBounds} for pins, texts and connections.");
+                    // XAE stores non-zero bounds of pins and texts as sent and builds the same logic (reaction table).
+                    Add("bounds", GraphicalRuleAction.WarnWhenIntroduced, o, "zero", $"a {type} has Bounds {value}; TwinCAT stores {NoBounds} for pins, texts and connections, and ignores the value.");
             }
         }
 
@@ -146,8 +154,14 @@ public static class CfcValidator
             if (!TryParseId(ValueOf(v), out var id) || id == -1 || id >= 2147483646)
                 continue;
             if (firstId.TryGetValue(id, out var earlier))
-                Add("duplicate-id", GraphicalRuleAction.Enforce, v.Parent!, id.ToString(CultureInfo.InvariantCulture),
-                    $"Id {id}L is also used by {Describe(earlier.Parent!)}; elements, pins, texts and connections share one Id space.");
+            {
+                // Connections name pins by Id, so two pins with one Id wire the wrong pin. An Id shared by an element and
+                // a text XAE stores and builds unchanged (reaction table): a warning.
+                var pins = IsPin(v.Parent!) || IsPin(earlier.Parent!);
+                Add("duplicate-id", pins ? GraphicalRuleAction.Enforce : GraphicalRuleAction.WarnWhenIntroduced, v.Parent!, id.ToString(CultureInfo.InvariantCulture),
+                    $"Id {id}L is also used by {Describe(earlier.Parent!)}; elements, pins, texts and connections share one Id space" +
+                    (pins ? ", and connections name pins by Id." : "."));
+            }
             else
                 firstId[id] = v;
         }
@@ -204,14 +218,41 @@ public static class CfcValidator
                 case "CFCBoxElement":
                     int Count(string list) => Field(Field(item, list), "InnerList") is { Name.LocalName: "l2" } l ? l.Elements().Count() : 0;
                     var (ins, outs, texts) = (Count("Inputs"), Count("Outputs"), Count("Texts"));
-                    if (texts != ins + outs + 2)
+                    // Too few texts leave the POU unbound in XAE; one more XAE stores and builds unchanged (reaction table).
+                    if (texts < ins + outs + 2)
                         Add("box-texts", GraphicalRuleAction.Enforce, item, $"{texts}/{ins}/{outs}",
-                            $"the box has {texts} texts for {ins} input(s) and {outs} output(s); it needs one per pin plus the type and the instance ({ins + outs + 2}).");
+                            $"the box has {texts} texts for {ins} input(s) and {outs} output(s); it needs one per pin plus the type and the instance ({ins + outs + 2}). XAE leaves such a POU unbound.");
+                    else if (texts > ins + outs + 2)
+                        Add("box-texts", GraphicalRuleAction.WarnWhenIntroduced, item, $"{texts}/{ins}/{outs}",
+                            $"the box has {texts} texts for {ins} input(s) and {outs} output(s); TwinCAT stores {ins + outs + 2} (one per pin, the type and the instance) and ignores the rest.");
                     if (declaration is not null && FieldValue(item, "KindOfCall") == "FunctionBlock" && BoxTexts(item) is { Count: > 0 } boxTexts &&
                         boxTexts[^1].Trim() is { Length: > 0 } instance && instance != "???" &&
                         !Regex.IsMatch(declaration, $@"(?<![A-Za-z0-9_]){Regex.Escape(instance.Split('.')[0])}(?![A-Za-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                         Add("instance", GraphicalRuleAction.Warn, item, instance, $"instance {instance} is not declared in the POU.");
                     break;
+
+                case "CFCComposerElement":
+                {
+                    // Texts: the member names in input order, then the structure type (probe 9). An empty type does not
+                    // build; the type first builds other logic.
+                    var members = Field(Field(item, "Inputs"), "InnerList") is { Name.LocalName: "l2" } l ? l.Elements().Count() : 0;
+                    var composerTexts = BoxTexts(item);
+                    if (composerTexts.Count != members + 1 || composerTexts[^1].Trim().Length == 0)
+                        Add("composer-texts", GraphicalRuleAction.Enforce, item, $"{composerTexts.Count}/{members}",
+                            $"the composer has the texts [{string.Join(", ", composerTexts)}] for {members} input(s); it needs the member names in input order, then the structure type ({members + 1} texts, the last not empty).");
+                    break;
+                }
+
+                case "CFCSelectorElement":
+                {
+                    // Texts: the structure type, then the member names in output order (probe 9).
+                    var members = Field(Field(item, "Outputs"), "InnerList") is { Name.LocalName: "l2" } l ? l.Elements().Count() : 0;
+                    var selectorTexts = BoxTexts(item);
+                    if (selectorTexts.Count != members + 1 || selectorTexts[0].Trim().Length == 0)
+                        Add("selector-texts", GraphicalRuleAction.Enforce, item, $"{selectorTexts.Count}/{members}",
+                            $"the selector has the texts [{string.Join(", ", selectorTexts)}] for {members} output(s); it needs the structure type first, then the member names in output order ({members + 1} texts, the first not empty).");
+                    break;
+                }
             }
         }
 
@@ -232,6 +273,8 @@ public static class CfcValidator
             Add("typelist", GraphicalRuleAction.Enforce, root.Element("XmlArchive")!.Element("TypeList")!, key, message, name));
         return found;
     }
+
+    private static bool IsPin(XElement o) => TypeOf(o) is { } type && (InputPins.Contains(type) || OutputPins.Contains(type));
 
     private static List<string> BoxTexts(XElement box)
         => Field(Field(box, "Texts"), "InnerList") is { Name.LocalName: "l2" } l
@@ -254,6 +297,10 @@ public static class CfcValidator
             "CFCLabelElement" => $"label {TextOf(o)}{id}",
             "CFCCommentElement" => $"comment{id}",
             "CFCConnection" => $"connection {FieldValue(o, "SourcePinId")} -> {FieldValue(o, "DestPinId")}{id}",
+            "CFCComposerElement" => $"composer {BoxTexts(o).LastOrDefault()}{id}",
+            "CFCSelectorElement" => $"selector {BoxTexts(o).FirstOrDefault()}{id}",
+            "CFCSourceConnectionMark" => $"source mark {TextOf(o)}{id}",
+            "CFCSinkConnectionMark" => $"sink mark {TextOf(o)}{id}",
             null => o.Name.LocalName == "TypeList" ? "TypeList" : $"<{o.Name.LocalName}>",
             _ => type + id,
         };

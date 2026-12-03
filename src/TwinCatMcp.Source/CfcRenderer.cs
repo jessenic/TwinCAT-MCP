@@ -166,6 +166,26 @@ internal sealed class CfcRenderer
             return;
         }
 
+        // A composer builds a structure from its inputs: texts are the member names in input order, then the type. A
+        // selector reads members of a structure: texts are the type, then the member names in output order (probe 9,
+        // docs/GRAPHICAL_PROBES.md section 11).
+        if (element.Type is "CFCComposerElement" or "CFCSelectorElement")
+        {
+            var texts = List(Obj(x, "Texts"), "InnerList").Select(t => _r.Val(t, "Text") ?? "").ToList();
+            var composer = element.Type == "CFCComposerElement";
+            element.BoxType = (composer ? texts.LastOrDefault() : texts.FirstOrDefault()) is { Length: > 0 } t ? t : "?";
+            var members = composer ? texts.Take(Math.Max(0, texts.Count - 1)).ToList() : texts.Skip(1).ToList();
+            int memberIns = 0, memberOuts = 0;
+            foreach (var pin in x.Descendants("o").Where(o => TypeOf(o).EndsWith("Pin", StringComparison.Ordinal)))
+            {
+                var output = TypeOf(pin).Contains("OutputPin", StringComparison.Ordinal);
+                var index = output ? memberOuts++ : memberIns++;
+                var member = composer == output ? null : members.ElementAtOrDefault(index);
+                Add(new Pin(PinId(pin), member is { Length: > 0 } ? member : PinName(null, output ? "out" : "in", index), pin, element, index, output, member is { Length: > 0 }));
+            }
+            return;
+        }
+
         // Other elements: their pins in document order (an input element has one output pin, an output or return
         // element one input pin; unknown kinds are handled the same way).
         int ins = 0, outs = 0;
@@ -280,6 +300,24 @@ internal sealed class CfcRenderer
             case var type when IsMark(type):
                 value = ThroughMark(owner, visiting);
                 break;
+            case "CFCComposerElement":
+                if (!visiting.Add(owner))
+                {
+                    value = $"_b{owner.Id} (* feedback, previous cycle *)";
+                    break;
+                }
+                value = Composed(owner, visiting);
+                visiting.Remove(owner);
+                break;
+            case "CFCSelectorElement":
+                if (!visiting.Add(owner))
+                {
+                    value = $"_b{owner.Id} (* feedback, previous cycle *)";
+                    break;
+                }
+                value = Selected(owner, source, visiting);
+                visiting.Remove(owner);
+                break;
             default:
                 var label = TextOf(owner);
                 value = $"(* from {owner.Type}{(label.Length > 0 ? " " + label : "")} {owner.Id} *)";
@@ -302,6 +340,18 @@ internal sealed class CfcRenderer
         var value = Argument(sources[0].Inputs[0], visiting);
         _marksVisiting.Remove(sink);
         return sources.Count > 1 ? $"{value} (* {sources.Count} source marks named {name}; the first is shown *)" : value;
+    }
+
+    /// <summary>A composer as a structure value: the type with each member and what feeds it.</summary>
+    private string Composed(Element composer, HashSet<Element> visiting)
+        => $"{composer.BoxType}({string.Join(", ", composer.Inputs.Select(p => $"{N(p)} := {Argument(p, visiting)}"))})";
+
+    /// <summary>A selector output: the member of the structure at the selector's input.</summary>
+    private string Selected(Element selector, Pin output, HashSet<Element> visiting)
+    {
+        var structure = selector.Inputs.FirstOrDefault() is { } input ? Argument(input, visiting) : Unconnected;
+        var simple = System.Text.RegularExpressions.Regex.IsMatch(structure, @"^[A-Za-z_][\w.\[\]]*$");
+        return $"{(simple ? structure : "(" + structure + ")")}.{N(output)}";
     }
 
     private string EnValue(Element box, HashSet<Element> visiting)
@@ -402,6 +452,18 @@ internal sealed class CfcRenderer
             {
                 var label = TextOf(element) is { Length: > 0 } l ? l : "?";
                 _output.AppendLine($"{label}:{Suffix(element)}");
+                break;
+            }
+            case "CFCComposerElement" or "CFCSelectorElement":
+            {
+                // The value is shown where it is read; a composer or selector nothing reads is still listed.
+                if (element.Outputs.All(p => !Connected(p)))
+                {
+                    var what = element.Type == "CFCComposerElement"
+                        ? $"composer {Composed(element, [element])}"
+                        : $"selector {element.BoxType} of {(element.Inputs.FirstOrDefault() is { } input ? Argument(input, [element]) : Unconnected)}";
+                    _output.AppendLine($"(* {what}, output not connected *){Suffix(element)}");
+                }
                 break;
             }
             case var type when IsMark(type) && element.Outputs.Count == 0 && element.Inputs.Count > 0:

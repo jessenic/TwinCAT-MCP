@@ -9,7 +9,7 @@ namespace TwinCatMcp.Source;
 /// <param name="OutputDirectory">Directory for <paramref name="ToFile"/>; null for the temp folder.</param>
 /// <param name="IncludeView">Return the rendered view of a graphical body.</param>
 /// <param name="InlineLargeBody">Return whole-body graphical XML inline even above <see cref="PlcCodeOutput.InlineLimit"/>.</param>
-/// <param name="ListElements">Also list the elements of an FBD/LD body (of the selected network only, when one is selected) with their Ids.</param>
+/// <param name="ListElements">Also list the elements of a graphical body with their Ids: FBD/LD (of the selected network only, when one is selected), CFC and SFC.</param>
 public sealed record CodeReadOptions(bool IncludeGraphicalXml = false, bool Minify = false, string? Network = null, bool ListNetworks = false,
     bool ToFile = false, string? OutputDirectory = null, bool IncludeView = true, bool InlineLargeBody = false, bool ListElements = false);
 
@@ -19,9 +19,12 @@ public sealed record CodeReadOptions(bool IncludeGraphicalXml = false, bool Mini
 /// <param name="NotRenderedCount">For a graphical body: how many stored values with a meaning the view does not show (listed in its NOT RENDERED footer).</param>
 /// <param name="Body">For a graphical body: hash, sizes and networks of the whole body.</param>
 /// <param name="Notice">Why the XML was not returned inline, and how to get it.</param>
+/// <param name="CfcElements">For a CFC body with ListElements: the elements with Ids, pins and execution numbers.</param>
+/// <param name="SfcElements">For an SFC body with ListElements: the steps, transitions, branches, jumps and action associations with Ids.</param>
 public sealed record ShapedCode(string? Declaration, string? Implementation, string? ImplementationView, IReadOnlyList<NwlNetworkInfo>? Networks,
     int? Network, CodeFileInfo? ImplementationFile, CodeFileInfo? DeclarationFile, int? ImplementationLength, int? NotRenderedCount = null,
-    GraphicalBodyInfo? Body = null, string? Notice = null, IReadOnlyList<NwlElementInfo>? Elements = null);
+    GraphicalBodyInfo? Body = null, string? Notice = null, IReadOnlyList<NwlElementInfo>? Elements = null,
+    IReadOnlyList<CfcElementInfo>? CfcElements = null, IReadOnlyList<SfcElementInfo>? SfcElements = null);
 
 /// <summary>
 /// Applies the read options shared by the IDE-based and the file-based read tools: graphical XML only on request,
@@ -78,6 +81,9 @@ public static class PlcCodeOutput
 
         var networks = options.ListNetworks && NwlNetworks.IsNwl(implementation) ? NwlNetworks.List(implementation!) : null;
         var elements = options.ListElements && NwlNetworks.IsNwl(implementation) ? NwlEditor.ListElements(implementation!, options.Network) : null;
+        var root = options.ListElements ? GraphicalBody.RootTagOf(implementation) : null;
+        var cfcElements = root == "CFC" ? CfcEditor.ListElements(implementation!) : null;
+        var sfcElements = root == "SFC" ? SfcEditor.ListElements(implementation!) : null;
         if (!returnBody)
             text = null;
 
@@ -95,6 +101,6 @@ public static class PlcCodeOutput
             options.ToFile ? null : declaration,
             options.ToFile ? null : text,
             options.IncludeView ? rendered?.Text : null,
-            networks, network, implementationFile, declarationFile, text?.Length, rendered?.NotRenderedCount, body, notice, elements);
+            networks, network, implementationFile, declarationFile, text?.Length, rendered?.NotRenderedCount, body, notice, elements, cfcElements, sfcElements);
     }
 }
