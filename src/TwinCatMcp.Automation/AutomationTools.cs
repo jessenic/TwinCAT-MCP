@@ -619,6 +619,7 @@ public static class AutomationTools
         var declarations = elementOps is null && cfcOps is null ? null : await PlcSymbolContexts.DeclarationsAsync(session, treePath, declaration, cancellationToken);
         var symbols = declarations is null ? null : PlcSymbolContexts.ForDeclarations(declarations, index);
         var sfcCode = sfcOps is null ? null : PlcChartElementTools.SfcCode(index, treePath);
+        var build = elementOps is null ? null : await session.TwinCatBuildNumberAsync(cancellationToken);
         var request = new PlcEditRequest
         {
             Declaration = declaration,
@@ -632,7 +633,7 @@ public static class AutomationTools
                 {
                     if (!TwinCatMcp.Source.NwlNetworks.IsNwl(current))
                         throw new ArgumentException($"'{treePath}' has no FBD/LD body; element operations work on FBD/LD only.");
-                    elementEdit = TwinCatMcp.Source.NwlEditor.Apply(current, elementOps, symbols);
+                    elementEdit = TwinCatMcp.Source.NwlEditor.Apply(current, elementOps, symbols, build);
                     scope = elementEdit.Scope;
                     return elementEdit.Body;
                 }

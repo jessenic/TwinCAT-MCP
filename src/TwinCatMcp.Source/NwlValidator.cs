@@ -76,14 +76,16 @@ public static class NwlValidator
     // ---- public entry points --------------------------------------------------------------------------------
 
     /// <summary>Every rule the body breaks, networks keyed by their position. Throws <see cref="XmlException"/> for text that is not XML.</summary>
-    public static IReadOnlyList<GraphicalViolation> Validate(string body) => Collect(GraphicalXml.Parse(body), i => $"n{i + 1}");
+    /// <param name="build">The TwinCAT build the body is for (4024, 4026); null when unknown. Some rules depend on it (docs/GRAPHICAL_PROBES.md, section 14).</param>
+    public static IReadOnlyList<GraphicalViolation> Validate(string body, int? build = null) => Collect(GraphicalXml.Parse(body), i => $"n{i + 1}", build);
 
     /// <summary>
     /// Checks an edit: repairs the new body where the edit inserted or changed something, validates the stored and the
     /// repaired body, and counts removals. <paramref name="scope"/> tells which network a network operation named;
     /// without it (a whole-body write) the networks are matched by content.
     /// </summary>
-    public static GraphicalCheckResult Check(string? previousBody, string newBody, GraphicalEditScope? scope = null, int? allowRemoval = null)
+    /// <param name="build">The TwinCAT build the write goes to (4024, 4026); null when unknown, and build-dependent rules then take the safe side.</param>
+    public static GraphicalCheckResult Check(string? previousBody, string newBody, GraphicalEditScope? scope = null, int? allowRemoval = null, int? build = null)
     {
         var newRoot = GraphicalXml.Parse(newBody);
         XElement? oldRoot = null;
@@ -115,8 +117,8 @@ public static class NwlValidator
         }
 
         var body = repairs.Count > 0 ? GraphicalXml.Serialize(newRoot) : newBody;
-        var before = oldRoot is null ? [] : Collect(oldRoot, i => $"n{i + 1}");
-        var after = Collect(newRoot, j => alignment.NewToOld[j] is { } o ? $"n{o + 1}" : $"new{j + 1}");
+        var before = oldRoot is null ? [] : Collect(oldRoot, i => $"n{i + 1}", build);
+        var after = Collect(newRoot, j => alignment.NewToOld[j] is { } o ? $"n{o + 1}" : $"new{j + 1}", build);
         var removal = Removal(oldNets, newNets, alignment, scope, allowRemoval);
         var result = GraphicalRules.Result(body, before, after, repairs, removal);
         var retyped = BoxTypeChanges(oldNets, newNets, alignment);
@@ -610,8 +612,11 @@ public static class NwlValidator
     private static List<XElement> Networks(XElement? root)
         => Field(Data(root), "NetworkList") is { Name.LocalName: "l2" } list ? list.Elements("o").ToList() : [];
 
-    private sealed class Collector(List<XElement> networks, Func<int, string> scopeOf)
+    private sealed class Collector(List<XElement> networks, Func<int, string> scopeOf, int? build)
     {
+        /// <summary>The TwinCAT build the body is for; null when unknown.</summary>
+        public int? Build { get; } = build;
+
         public readonly List<GraphicalViolation> Found = [];
         private readonly Dictionary<XElement, string> _hashes = [];
         private readonly Dictionary<XElement, int> _networkIndex = networks.Select((n, i) => (n, i)).ToDictionary(x => x.n, x => x.i);
@@ -648,11 +653,11 @@ public static class NwlValidator
         }
     }
 
-    private static List<GraphicalViolation> Collect(XElement root, Func<int, string> scopeOf)
+    private static List<GraphicalViolation> Collect(XElement root, Func<int, string> scopeOf, int? build)
     {
         var data = Data(root);
         var networks = Networks(root);
-        var c = new Collector(networks, scopeOf);
+        var c = new Collector(networks, scopeOf, build);
 
         if (root.Name.LocalName != "NWL" || data is null || TypeOf(data) != "NWLImplementationObject")
         {
@@ -830,6 +835,27 @@ public static class NwlValidator
             !(callType is "Action" or "Program" && outputNames.Count == 0 && outputs.Count == 1))
             c.Add("output-names", GraphicalRuleAction.Enforce, box, $"{outputNames.Count}/{outputs.Count}",
                 $"OutputParam has {outputNames.Count} name(s) but OutputItems has {outputs.Count} entr{(outputs.Count == 1 ? "y" : "ies")}; outputs would be wired to the wrong pins.");
+
+        // An output operand with a null name (<n n="Operand" />). 3.1.4024 leaves the POU out of the compile and the
+        // export; 3.1.4026 builds it. An empty name ("") builds on both and is what the editor writes
+        // (docs/GRAPHICAL_PROBES.md, section 14). The owner is the operand, so a stored one stays an existing violation
+        // while the box around it changes.
+        for (var k = 0; k < outputs.Count; k++)
+        {
+            if (outputs[k] is not { Name.LocalName: "o" } output || Field(output, "Operand") is not { Name.LocalName: "n" })
+                continue;
+            var pin = outputNames is not null && k < outputNames.Count && ValueOf(outputNames[k]).Trim() is { Length: > 0 } pinName ? $" ({pinName})" : "";
+            var where = $"output {k + 1}{pin} of box {BoxName(box)} has a null name (<n n=\"Operand\" />)";
+            if (TwinCatBuilds.Is4026OrLater(c.Build))
+                c.Add("output-unnamed", GraphicalRuleAction.WarnWhenIntroduced, output, k.ToString(CultureInfo.InvariantCulture),
+                    $"{where}. TwinCAT {TwinCatBuilds.Describe(c.Build)} builds it, but 3.1.4024 leaves the POU out of the compile and the export. " +
+                    "XAE's editor writes an empty name, <v n=\"Operand\">\"\"</v>.");
+            else
+                c.Add("output-unnamed", GraphicalRuleAction.Enforce, output, k.ToString(CultureInfo.InvariantCulture),
+                    $"{where}. On TwinCAT 3.1.4024 this leaves the POU out of the compile and the export (measured)" +
+                    (c.Build is null ? "; the TwinCAT build is not known, so the 3.1.4024 rule applies" : "") +
+                    ". Write an empty name instead, <v n=\"Operand\">\"\"</v>, as XAE's editor does");
+        }
 
         if (FieldValue(box, "EN") == "true" && (NameList("InputParam", "Names") is not { Count: > 0 } inNames || ValueOf(inNames[0]).Trim() != "EN"))
             c.Add("en", GraphicalRuleAction.Enforce, box, "EN", "EN=true, but the first input name is not EN.");
@@ -1022,7 +1048,7 @@ public static class NwlValidator
             "BoxTreeBox" => $"box {BoxName(o)}{id}",
             "BoxTreeOperand" => $"operand {Unquote(FieldValue(Field(o, "Operand"), "Operand"))}{id}",
             "BoxTreeAssign" => $"assignment to {Unquote(FieldValue(Field(Field(o, "OutputItems"), "OutputItems")?.Elements("o").FirstOrDefault(), "Operand"))}{id}",
-            "Operand" => $"operand {Unquote(FieldValue(o, "Operand"))}{id}",
+            "Operand" => Unquote(FieldValue(o, "Operand")) is { Length: > 0 } name ? $"operand {name}{id}" : $"operand with no name{id}",
             "BoxTreeDemux" => $"demux VarId {FieldValue(o, "VarId")}{id}",
             null => o.Name.LocalName == "TypeList" ? "TypeList" : $"<{o.Name.LocalName}>",
             _ => type + id,

@@ -37,14 +37,18 @@ public sealed partial class GraphicalProbeE2eTests
             b.Network(b.Assign([("bOut2", 0)], b.Operator("AND", "And", [b.Operator("OR", "Or", [b.Operand("bC"), b.Operand("bD")], [0, 0]), b.Operand("bE")], [0, 0]))),
             b.Network(b.Assign([("bOut3", 2)], b.Operand("bA"))),
             b.Network(b.Assign([("bOut4", 0)], b.FunctionBlock("TON", "fbT", [("IN", "BOOL"), ("PT", "TIME")], [b.Operand("bA"), b.Operand("T#1S", type: "TIME")],
-                // An ET output operand with no name keeps the POU out of the 4024 compile (docs/GRAPHICAL_PROBES.md, section 13), so 4024 wires ET to tEt.
-                [("Q", "BOOL"), ("ET", "TIME")], [null, CfcBuilder.LegacyBuild ? b.Target("tEt", 0, "TIME") : b.OperandFields(null, "", lvalue: true)], [0, 0]))),
+                // ET unconnected as XAE's editor stores it: an empty name. A null name keeps the POU out of the 4024 compile
+                // (docs/GRAPHICAL_PROBES.md, section 14).
+                [("Q", "BOOL"), ("ET", "TIME")], [null, UnnamedOperand(b, "<n n=\"Type\" />", lvalue: true)], [0, 0]))),
             b.Network(b.Assign([("bOut5", 0)], b.Operand("bB")), label: "lblEnd"),
         ]);
     }
 
     /// <summary>One case: the operations (built from the stored body's elements), the removals they may make, and the check of the export.</summary>
-    private sealed record ElementCase(string Name, Func<string, NwlElementOperation[]> Operations, int? AllowRemoval, ExportCheck Check, bool Ld = true);
+    /// <param name="LegacyLd">The export check for LD on 3.1.4024, when its LD export does not show the change.</param>
+    /// <param name="Stored">A check of the stored body after the write (null when it is fine), run on every build.</param>
+    private sealed record ElementCase(string Name, Func<string, NwlElementOperation[]> Operations, int? AllowRemoval, ExportCheck Check, bool Ld = true,
+        ExportCheck? LegacyLd = null, Func<string, string?>? Stored = null);
 
     /// <summary>Returns null when the export after the edit differs from the one before exactly as expected, otherwise what is wrong.</summary>
     private delegate string? ExportCheck(Dictionary<int, string> before, Dictionary<int, string> after, string beforeRaw, string afterRaw);
@@ -68,8 +72,11 @@ public sealed partial class GraphicalProbeE2eTests
             Changed([2], (2, "negated"))),
         new("set_pin_modifier edge", s => [Op("set_pin_modifier") with { ElementId = Id(s, 2, "box", "AND"), Pin = 2, Modifier = "rising" }], null,
             Changed([2], (2, "rising"))),
+        // In LD, 3.1.4024.78 compiles this negation but its PLCopen export does not show it (docs/GRAPHICAL_PROBES.md, section 14):
+        // there the other networks must stay the same, and the stored body must hold the negation.
         new("set_pin_modifier box", s => [Op("set_pin_modifier") with { ElementId = Id(s, 3, "box", "AND"), Pin = 1, Modifier = "negated" }], null,
-            Changed([3], (3, "negated"))),
+            Changed([3], (3, "negated")), LegacyLd: OthersUnchanged(3),
+            Stored: s => NwlEditor.ListElements(s).Any(e => e is { Network: 3, Kind: "box", Name: "OR" } && e.Detail.Contains("negated")) ? null : "the OR box of network 3 is not negated in the stored body"),
         new("set_coil_kind reset", s => [Op("set_coil_kind") with { ElementId = Id(s, 4, "coil (set)", "bOut3"), Kind = "reset" }], null,
             Changed([4], (4, "reset"))),
         new("set_coil_kind negated", s => [Op("set_coil_kind") with { ElementId = Id(s, 2, "coil", "bOut1"), Kind = "negated" }], null,
@@ -116,6 +123,17 @@ public sealed partial class GraphicalProbeE2eTests
         {
             if (!after.GetValueOrDefault(n, "").Contains(token, StringComparison.OrdinalIgnoreCase))
                 return $"network {n} lacks '{token}': {after.GetValueOrDefault(n)}";
+        }
+        return null;
+    };
+
+    /// <summary>Every network but <paramref name="network"/> is the same; that one is not checked.</summary>
+    private static ExportCheck OthersUnchanged(int network) => (before, after, _, _) =>
+    {
+        if (after.Count != before.Count) return $"{before.Count} networks before, {after.Count} after";
+        foreach (var (n, text) in before)
+        {
+            if (n != network && after.GetValueOrDefault(n) != text) return $"network {n} changed: {text} -> {after.GetValueOrDefault(n)}";
         }
         return null;
     };
@@ -241,7 +259,10 @@ public sealed partial class GraphicalProbeE2eTests
         catch (Exception ex) { return "operations not built: " + ex.Message; }
         index.Invalidate();
         var json = await PlcNetworkElementTools.EditPlcNetworkElements(session, safety, index, path, ops, allowRemoval: c.AllowRemoval, cancellationToken: ct);
-        return await CheckCaseAsync(pou, c.Name, json, c.Check, baseNets, baseRaw, baseErrors, ct);
+        var check = CfcBuilder.LegacyBuild && pou.EndsWith("Ld", StringComparison.Ordinal) && c.LegacyLd is not null ? c.LegacyLd : c.Check;
+        if (await CheckCaseAsync(pou, c.Name, json, check, baseNets, baseRaw, baseErrors, ct) is { } wrong)
+            return wrong;
+        return c.Stored is null ? null : c.Stored((await RawReadAsync(path, ct))!);
     }
 
     private async Task<string?> RunChangeFbTypeAsync(XaeShellSession session, SafetyGate safety, PlcProjectIndex index, string pou, string path, CancellationToken ct)

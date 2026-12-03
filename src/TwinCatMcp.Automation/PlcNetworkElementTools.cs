@@ -63,12 +63,13 @@ public static class PlcNetworkElementTools
             return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
 
         var symbols = await PlcSymbolContexts.ForObjectAsync(session, index, treePath, null, cancellationToken);
+        var build = await session.TwinCatBuildNumberAsync(cancellationToken);
         NwlEditResult? edit = null;
         var result = await session.WritePlcObjectCodeAsync(treePath, implementation: true, body =>
         {
             if (!NwlNetworks.IsNwl(body))
                 throw new ArgumentException($"'{treePath}' has no FBD/LD body (it is {XaeShellSession.GraphicalLanguage(body) ?? "ST"}); element operations work on FBD/LD only.");
-            edit = NwlEditor.Apply(body, ops, symbols);
+            edit = NwlEditor.Apply(body, ops, symbols, build);
             return edit.Body;
         }, new PlcCodeWriteOptions(dryRun, AllowRemoval: allowRemoval, Scope: () => edit?.Scope)
         {

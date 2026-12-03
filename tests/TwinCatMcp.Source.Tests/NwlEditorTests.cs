@@ -180,8 +180,12 @@ public sealed class NwlEditorTests
         var error = Assert.Throws<ArgumentException>(() => Apply(body, Op("set_pin_modifier") with { ElementId = andId, Pin = 1, Modifier = "rising" }));
         Assert.Contains("LD", error.Message);
 
+        // Both builds compile the negation in the feeding box's Flags; only the 3.1.4024 LD export hides it (a note).
         var negated = Apply(body, Op("set_pin_modifier") with { ElementId = andId, Pin = 1, Modifier = "negated" });
-        Assert.Contains(negated.Notes, n => n.Contains("FBD only"));
+        Assert.Contains(negated.Notes, n => n.Contains("3.1.4024 LD PLCopen export"));
+        var on4026 = NwlEditor.Apply(body, NwlEditor.Normalize([Op("set_pin_modifier") with { ElementId = andId, Pin = 1, Modifier = "negated" }]), null, 4026);
+        Assert.DoesNotContain(on4026.Notes, n => n.Contains("export"));
+        Assert.Equal(negated.Body, on4026.Body);
 
         // A pin fed by a variable keeps the operand encoding in LD.
         var operand = Apply(body, Op("set_pin_modifier") with { ElementId = andId, Pin = 2, Modifier = "rising" });

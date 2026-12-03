@@ -202,6 +202,15 @@ back to the earlier rule, which refuses any structural change.
   network has (C0117). `LValue=false` on an output is only a note: the editor writes
   `true`, the PLCopen import writes `false`, and both compile. The count of `InputParam`
   names is not checked.
+- FBD/LD rules that depend on the TwinCAT build (docs/GRAPHICAL_PROBES.md, section 14). A box
+  output whose name is null (`<n n="Operand" />`) keeps the POU out of the compile and the
+  export on 3.1.4024; 3.1.4026 builds it. A write that introduces one is refused on 3.1.4024
+  and when the build is not known, and is only a note on 3.1.4026. The fix is an empty name,
+  `<v n="Operand">""</v>`, which is what XAE's editor writes and what builds on both. A
+  stored body that already has one stays editable, with a warning. The IDE tools take the
+  build XAE uses (the remote manager's version, else the open project's `TcVersion`). The
+  file tools take the build the TwinCAT project pins (`TcVersionFixed="true"` in a
+  `.tsproj` in the file's folder or a folder above it); without a pin the build is not known.
 - CFC: the element list, Bounds, unique Ids, connections that point at existing pins, one
   connection per input, box pin texts and the `TypeList`. Feedback loops and (with the
   declaration) unknown instances are warnings; overlapping elements are a warning when the
@@ -295,9 +304,11 @@ The rules behind the operations:
   the pin: the operand's `Flags` for a variable, the feeding box's node `Flags` for a box.
   The `InputFlags` entries stay 0. `set_pin_modifier` writes that encoding and clears the
   modifier in the pin's `InputFlags` entry, so a pin never has both. Only an input fed by
-  a rung condition or a parallel branch uses the `InputFlags` entry. The box-node encoding
-  was measured in FBD only: in LD an edge on a box-fed pin is refused, and a negation there
-  gets a note.
+  a rung condition or a parallel branch uses the `InputFlags` entry. In LD, 3.1.4024.78 and
+  3.1.4026.27 both compile a negation in the feeding box's `Flags` (measured, section 14 of
+  docs/GRAPHICAL_PROBES.md), so it is written on every build. The 3.1.4024 LD PLCopen export
+  does not show it; on that build, and when the build is not known, the result has a note
+  that says so. An edge on a box-fed pin in LD has no measured encoding and is refused.
 - **Operand types.** `Operand.Type` is a cache that XAE never refills. When it is empty it
   stays empty. When it is filled, the new type comes from the declarations: the object,
   the POU that owns it, the global variable lists, and the DUTs and function blocks of the
@@ -1147,6 +1158,11 @@ These change what existing callers get:
   XAE documents. When closing a document saved unsaved edits, the write is now refused as
   a `Conflict` (before: the edits were saved and the write applied on top of them).
 - `write_pou_implementation` writes FBD, LD, CFC and SFC bodies (before: ST only).
+- A new box output with a null name is refused on TwinCAT 3.1.4024 and when the build is not
+  known (before: accepted, and on 3.1.4024 the POU dropped out of the compile). The IDE
+  tools and the file tools take the same rule; the file tools use the build the project pins.
+- `set_pin_modifier` on a box-fed pin in LD: the note now says that 3.1.4024 compiles the
+  negation and only its LD export hides it (before: "measured in FBD only").
 - `EditResult.RelativePath` is the file's path relative to the project root (before: the
   object name).
 

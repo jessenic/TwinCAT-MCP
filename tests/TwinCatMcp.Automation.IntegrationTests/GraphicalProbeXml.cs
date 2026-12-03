@@ -32,14 +32,14 @@ internal sealed class NwlBuilder
         $"""<o t="BoxTreeOperand"><o n="Operand" t="Operand">{OperandFields(name, type, flags)}</o><v n="Id">{NextId()}</v></o>""";
 
     /// <summary>An operator box (AND, OR, ...) with one unnamed output that continues to the parent.</summary>
-    public string Operator(string boxType, string callType, IReadOnlyList<string> inputs, IReadOnlyList<int>? inputFlags = null, int boxFlags = 0, int? inputFlagCount = null) =>
+    public string Operator(string boxType, string callType, IReadOnlyList<string> inputs, IReadOnlyList<int>? inputFlags = null, int boxFlags = 0, int? inputFlagCount = null, string outputType = "BOOL") =>
         $"""<o t="BoxTreeBox"><v n="BoxType">"{boxType}"</v><o n="Instance" t="Operand">{OperandFields(null, "", isInstance: true)}</o>""" +
         """<o n="OutputItems" t="OutputItemList"><l2 n="OutputItems"><n /></l2></o>""" +
         Flags(boxFlags, @fixed: true) +
         InputFlagsList(inputFlags, inputFlagCount ?? inputs.Count) +
         $"""<l2 n="InputItems">{string.Concat(inputs)}</l2>""" +
         """<o n="InputParam" t="ParamList"><l2 n="Names" /><l2 n="Types" /></o>""" +
-        """<o n="OutputParam" t="ParamList"><l2 n="Names" cet="String"><v></v></l2><l2 n="Types" cet="String"><v>BOOL</v></l2></o>""" +
+        $"""<o n="OutputParam" t="ParamList"><l2 n="Names" cet="String"><v></v></l2><l2 n="Types" cet="String"><v>{outputType}</v></l2></o>""" +
         $"""<v n="CallType" t="Operator">{callType}</v><v n="EN">false</v><v n="ENO">false</v><n n="STSnippet" /><v n="ContainsExtensibleInputs">true</v><v n="ProvidesSTSnippet">false</v><v n="Id">{NextId()}</v></o>""";
 
     /// <summary>A function block call box with named inputs and outputs; <paramref name="outputs"/> holds an operand or null per output (null = continues).</summary>
@@ -124,7 +124,7 @@ internal static class PlcOpen
 
     /// <summary>A local variable of a function block type (derived) or an elementary type such as TIME.</summary>
     public static string Var(string name, string type) =>
-        type is "TIME" or "INT" or "BOOL"
+        type is "TIME" or "INT" or "BOOL" or "REAL"
             ? $"<variable name=\"{name}\"><type><{type} /></type></variable>"
             : $"<variable name=\"{name}\"><type><derived name=\"{type}\" /></type></variable>";
 

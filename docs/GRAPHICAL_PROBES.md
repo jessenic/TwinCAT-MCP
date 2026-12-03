@@ -195,6 +195,11 @@ Names are neutral.
 | `sfc-parallel-branch` | SFC: parallel branch | yes |
 | `sfc-action-association` | SFC: step with an N action | yes |
 | `sfc-all-constructs` | SFC: all of the above in one chart | yes |
+| `ld-negated-box-input-feeder` | LD: `bOut1 := NOT (bA OR bB) AND bC`, the negation in the OR box's `Flags` (section 14) | yes |
+| `ld-negated-box-input-slot` | LD: the same, the negation in the AND box's `InputFlags` entry (section 14) | yes |
+| `fbd-fb-output-empty-name` | FBD: TON with ET unconnected, stored with an empty name as the editor writes it (section 14) | yes |
+| `fbd-fb-output-null-name` | FBD: the same with a null name (`<n n="Operand" />`); 4024 has no export of it (section 14) | 4026 only |
+| `ld-import-negated-box-input` | 4024 only: what XAE stored after a PLCopen LD import of a negated box-fed input; the negation is gone (section 14) | yes |
 
 Not captured: the CFC composer, selector and connection mark (no PLCopen form that XAE imports), and the 4024
 LD import. `GraphicalFixtureTests` checks that every fixture parses, renders, survives a minify, lists every
@@ -566,8 +571,100 @@ through the server on both builds: write, build, and an export before and after.
 Test `Element_operations_write_build_and_export` in `GraphicalProbeE2eTests.ElementOperations.cs` runs each
 `edit_plc_network_elements` operation through the server on an FBD and an LD body: write, build, and an export
 before and after. On 3.1.4024.78 every FBD and LD case wrote, built and exported as expected, with one exception:
-in LD, a negation of a box input fed by another box is stored in the feeding box's Flags (the FBD encoding), and
-the 4024 LD export drops it. The editor says so in its notes; an edge there is refused.
+in LD, a negation of a box input fed by another box is stored in the feeding box's Flags, and the 4024 LD export
+does not show it. Section 14 shows that 4024 compiles it. The test checks that case on 4024 LD through the stored
+body and the other networks of the export. An edge there is refused.
 
-An FB output operand with no name keeps the POU out of the 4024 compile, so the base body on 4024 wires the TON's
-ET output to a variable. `NwlValidator` does not refuse such an operand yet.
+The base body leaves the TON's ET output unconnected with an empty name, the shape XAE's editor stores. A null name
+keeps the POU out of the 4024 compile (section 14).
+
+## 14. FBD/LD shapes that depend on the build
+
+Probes `Negated_box_fed_input_by_build` and `Unnamed_fb_output_by_build` in
+`GraphicalProbeE2eTests.NwlBuilds.cs`, on 3.1.4026.27 (64-bit shell) and 3.1.4024.78 (32-bit shell, pinned). Each body
+was written with the bare setter, read back, built and exported. Nothing went online. The session read the build as
+3.1.4026.27 and 3.1.4024.78 (the remote manager's version).
+
+### 14.1 A negated box input that another box feeds
+
+The network is `bOut1 := AND(OR(bA, bB), bC)` with the first input of AND negated. "feeder" stores the negation in
+the OR box's `Flags`. This is what the server writes, and what the PLCopen FBD import stores on both builds. "slot"
+stores it in the AND box's `InputFlags` entry. This is what XAE's editor stores: the local corpus (4024 projects) has
+about 100 FBD boxes with it.
+
+Whether the compiled code holds the negation cannot be read without going online. The probe uses the compiler as the
+witness: the same network with REAL values, `GT(ADD(rA, rB), rC)`. NOT on a REAL does not compile, so a build error
+means the negation is in the compiled code, and a clean build means it is not. The control negates the operand `rA`.
+
+| Case | Stored | Build 4026 | Build 4024 | Export 4026 | Export 4024 |
+|---|---|---|---|---|---|
+| FBD, BOOL, feeder | as sent | ok | ok | OR output negated | OR output negated |
+| FBD, BOOL, slot | as sent | ok | ok | AND In1 negated | AND In1 negated |
+| FBD, REAL, operand negated (control) | as sent | C0032 `Cannot convert type 'REAL' to type 'ANY_BIT'` | the same | `rA` negated | `rA` negated |
+| FBD, REAL, no negation | as sent | ok | ok | no negation | no negation |
+| FBD, REAL, feeder | as sent | C0032 | C0032 | ADD output negated | ADD output negated |
+| FBD, REAL, slot | as sent | C0032 | C0032 | GT In1 negated | GT In1 negated |
+| LD, BOOL, feeder | as sent | ok | ok | OR output negated | **no negation** |
+| LD, BOOL, slot | as sent | ok | ok | AND In1 negated | **no negation** |
+| LD, REAL, operand negated (control) | as sent | C0032 | C0032 | `rA` negated | `rA` and GT In1 negated |
+| LD, REAL, no negation | as sent | ok | ok | no negation | no negation |
+| LD, REAL, feeder | as sent | C0032 | **C0032** | ADD output negated | GT In1 negated (moved) |
+| LD, REAL, slot | as sent | C0032 | **C0032** | GT In1 negated | **no negation** |
+| LD, written through the server, feeder and slot | as sent, no warning | as above | as above | as above | as above |
+| LD, after save, close and reopen | both encodings kept | ok | ok | - | - |
+
+- **Both builds compile the negation in both encodings, in FBD and in LD.** The 4024 LD PLCopen export is wrong
+  here: it drops the negation or moves it to another pin. The stored body and the compiled code keep it.
+- So no encoding is lost on 4024, and the server needs no other encoding there.
+
+PLCopen import of the same construct:
+
+| Import | 4026 | 4024 |
+|---|---|---|
+| FBD | stored with the feeder encoding; builds; the export shows it | stored with the feeder encoding, but the network breaks: `Assignment target not specified` |
+| LD | stored as the new `LADDER` format (JSON model), not NWL | stored as NWL **without the negation**; builds; the export has no negation |
+| LD with a contact and a coil only | `LADDER` | NWL; builds |
+
+XAE's own LD import on 4024 loses the negation. In section 1 the LD import failed on 4024 ("Creation of object
+failed"); these smaller LD bodies imported. Which element made the difference was not probed.
+
+### 14.2 A function block output operand with no name
+
+`bOut1 := TON fbT (IN bA, PT T#1S).Q`, with ET in the shape below. "Direct" is the same box as the network item (no
+assignment), which `add_fb_call` writes when Q has no target. FBD and LD gave the same results, direct or not.
+
+| ET shape | Build 4026 | Build 4024 | Export 4026 | Export 4024 | Server |
+|---|---|---|---|---|---|
+| named `tEt` | ok | ok | ok | ok | accepted |
+| null name (`<n n="Operand" />`), `LValue` true | ok | **the POU drops out**: MAIN `Identifier 'PRG_OutFbd' not defined` | ok | **fails**: the POU is not found | refused on 4024 and unknown builds; a note on 4026 |
+| null name, `LValue` false | ok | **the POU drops out** | ok | **fails** | as above |
+| empty name `""`, `Type` null, `LValue` true (what the editor writes) | ok | ok | ok | ok | accepted |
+| empty name `""`, `Type` `""`, `LValue` false (what the PLCopen import writes) | ok | ok | ok | ok | accepted |
+| empty name `""`, `Type` `""`, `LValue` true | ok | ok | ok | ok | accepted |
+| null entry `<n />` (a second continuing output) | ok | ok | ok; the LD export drops ET | ok | refused (an earlier rule) |
+
+- Only the null name fails on 4024. The empty name builds on both builds. The corpus has more than 5,000 empty names
+  on box outputs (written by the editor) and no null name.
+- XAE stores every shape as sent on both builds; only the compile differs.
+
+### 14.3 What the server does with this
+
+- `NwlValidator` refuses a new box output with a null name when the build is 3.1.4024 or not known. On 3.1.4026 it is
+  a note. A stored body that already has one stays editable, with the warning "Already in the stored body". The
+  message names the fix: an empty name, `<v n="Operand">""</v>`. A copied network with such an output is new, so it is
+  refused.
+- The IDE tools read the build from XAE (`TcRemoteManager.Version`, else the open project's `TcVersion`). The file tools
+  read the build that the TwinCAT project pins (`TcVersionFixed="true"` in a `.tsproj` at or above the file); without a
+  pin the build is not known.
+- `set_pin_modifier` keeps the feeder encoding in LD on every build, because both builds compile it. On 3.1.4024, and
+  when the build is not known, the result has a note that the 4024 LD export does not show the negation. An edge on such
+  a pin stays refused (not measured).
+- `GraphicalProbeE2eTests.Element_operations_write_build_and_export` checks the LD negation case on 4024 by the stored
+  body and the other networks of the export.
+- `NwlBuildRuleTests` pins these rules on the fixtures of both builds.
+
+| Run after the change | 4026 | 4024 |
+|---|---|---|
+| `Element_operations_write_build_and_export` | pass | pass |
+| `Negated_box_fed_input_by_build` | pass | pass |
+| `Unnamed_fb_output_by_build` | pass | pass |

@@ -476,6 +476,29 @@ public sealed class PlcFileMemberToolTests : IDisposable
 
     private static string StoredBody(string path, params string[] member) => TcPlcObjectDocument.Load(path).GetGraphicalImplementationXml(member)!;
 
+    /// <summary>
+    /// The file tools use the build the TwinCAT project pins: a new FB output with a null name is refused on 3.1.4024
+    /// and when no pin is found (docs/GRAPHICAL_PROBES.md, section 14), and only noted on 3.1.4026.
+    /// </summary>
+    [Fact]
+    public async Task A_null_named_fb_output_follows_the_build_the_project_pins()
+    {
+        var edited = NwlBuildRuleTests.WithNullName(StoredBody(PathOf("FB_Sample.TcPOU"), "ActFbd"));
+        var unknown = await WriteImplementation("FB_Sample.ActFbd", edited, dryRun: true);
+        Assert.Contains("not known", unknown.Error);
+
+        var project = Path.Combine(_root, "Scratch.tsproj");
+        File.WriteAllText(project, "<?xml version=\"1.0\"?><TcSmProject TcSmVersion=\"1.0\" TcVersion=\"3.1.4024.78\" TcVersionFixed=\"true\"><Project /></TcSmProject>");
+        var on4024 = await WriteImplementation("FB_Sample.ActFbd", edited, dryRun: true);
+        Assert.Contains("null name", on4024.Error);
+        Assert.DoesNotContain("not known", on4024.Error);
+
+        File.WriteAllText(project, "<?xml version=\"1.0\"?><TcSmProject TcSmVersion=\"1.0\" TcVersion=\"3.1.4026.27\" TcVersionFixed=\"true\"><Project /></TcSmProject>");
+        var on4026 = await WriteImplementation("FB_Sample.ActFbd", edited, dryRun: true);
+        Assert.Null(on4026.Error);
+        Assert.Contains(on4026.Warnings, w => w.Contains("null name"));
+    }
+
     [Fact]
     public async Task Writing_the_stored_graphical_body_back_changes_nothing()
     {

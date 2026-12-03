@@ -27,8 +27,10 @@ public static class GraphicalWriteGuard
     /// stored by XAE, but the POU then drops out of the compile and out of the PLCopen export (docs/GRAPHICAL_PROBES.md,
     /// section 2), so it is always refused.</param>
     /// <param name="declaration">The POU's declaration, for the CFC instance check.</param>
+    /// <param name="build">The TwinCAT build the write goes to (4024 of 3.1.4024.78); null when unknown. FBD/LD rules that depend on
+    /// the build then take the safe side (docs/GRAPHICAL_PROBES.md, section 14).</param>
     public static GraphicalWriteCheck Check(string? previous, string next, GraphicalEditScope? scope = null, int? allowRemoval = null,
-        bool allowInputFlagMismatch = false, string? declaration = null)
+        bool allowInputFlagMismatch = false, string? declaration = null, int? build = null)
     {
         var sfc = GraphicalBody.RootTagOf(next) == "SFC";
         if (sfc && SfcWriteRule.Mode == SfcWriteMode.AttributeValuesOnly)
@@ -39,7 +41,7 @@ public static class GraphicalWriteGuard
         {
             result = GraphicalBody.RootTagOf(next) switch
             {
-                "NWL" => NwlValidator.Check(previous, next, scope, allowRemoval),
+                "NWL" => NwlValidator.Check(previous, next, scope, allowRemoval, build),
                 "CFC" => CfcValidator.Check(previous, next, allowRemoval, declaration),
                 "SFC" => SfcValidator.Check(previous, next, allowRemoval),
                 _ => null,

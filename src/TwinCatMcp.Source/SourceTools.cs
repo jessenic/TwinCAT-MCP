@@ -270,7 +270,8 @@ public static class SourceTools
             return Conflict($"'{relativePath}' changed since it was read (expected SHA-256 {Short(expected)}, now {Short(loaded)}). " +
                             "Nothing was written. Read the object again and redo the edit on the current text.", loaded, []);
 
-        var plan = PlcFileEdit.Plan(doc, target, region, newText, allowRemoval);
+        // FBD/LD rules that depend on the build use the build the project pins; without a pin it is unknown (the safe side).
+        var plan = PlcFileEdit.Plan(doc, target, region, newText, allowRemoval, TwinCatBuilds.PinnedBuildFor(path));
         var warnings = new List<string>(plan.Warnings);
 
         if (plan.Refusal is not null)

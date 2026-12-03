@@ -34,18 +34,28 @@ public sealed class GraphicalProbeResultTests
 
     // ---- every body XAE stored ------------------------------------------------------------------------------
 
-    /// <summary>A body XAE wrote is accepted as a new object, as an identity write and as a native import.</summary>
+    /// <summary>
+    /// A body XAE wrote is accepted as a new object, as an identity write and as a native import, on the build that
+    /// stored it. One exception: 3.1.4024 stores an FB output with a null name but leaves the POU out of the compile
+    /// (section 14), so on that build the body is refused as new and accepted only as it is.
+    /// </summary>
     [Theory]
     [MemberData(nameof(Bodies))]
     public void Every_body_XAE_stored_is_accepted_as_it_is(string relative)
     {
         var body = Body(relative);
-        Assert.Null(GraphicalWriteGuard.Check(body, body).Refusal);
-        var fresh = GraphicalWriteGuard.Check(null, body);
+        var build = TwinCatBuilds.Parse(relative.Split(Path.DirectorySeparatorChar)[0]);
+        Assert.Null(GraphicalWriteGuard.Check(body, body, build: build).Refusal);
+        var fresh = GraphicalWriteGuard.Check(null, body, build: build);
+        if (relative.Contains("fb-output-null-name") && !TwinCatBuilds.Is4026OrLater(build))
+        {
+            Assert.Contains("null name", fresh.Refusal);
+            return;
+        }
         Assert.True(fresh.Refusal is null, fresh.Refusal);
         var violations = GraphicalBody.RootTagOf(body) switch
         {
-            "NWL" => NwlValidator.Validate(body),
+            "NWL" => NwlValidator.Validate(body, build),
             "SFC" => SfcValidator.Validate(body),
             _ => CfcValidator.Validate(body),
         };

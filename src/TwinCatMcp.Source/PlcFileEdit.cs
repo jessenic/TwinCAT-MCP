@@ -96,7 +96,8 @@ public sealed record PlcFileEditPlan(string? Refusal, bool Unchanged, string? Di
 /// </summary>
 public static class PlcFileEdit
 {
-    public static PlcFileEditPlan Plan(TcPlcObjectDocument document, PlcTarget target, DeclarationEditor.Region region, string newText, int? allowRemoval)
+    /// <param name="build">The TwinCAT build the project is pinned to (<see cref="TwinCatBuilds.PinnedBuildFor"/>); null when unknown.</param>
+    public static PlcFileEditPlan Plan(TcPlcObjectDocument document, PlcTarget target, DeclarationEditor.Region region, string newText, int? allowRemoval, int? build = null)
     {
         var member = target.MemberPath;
         var warnings = new List<string>();
@@ -146,7 +147,7 @@ public static class PlcFileEdit
         if (storedRoot == "CFC")
             declaration = string.Join("\n", new[] { document.TryGetDeclarationText(), target.IsMember ? document.TryGetDeclarationText(member) : null }.OfType<string>());
 
-        var guard = GraphicalWriteGuard.Check(stored, newText, scope: null, allowRemoval, allowInputFlagMismatch: false, declaration);
+        var guard = GraphicalWriteGuard.Check(stored, newText, scope: null, allowRemoval, allowInputFlagMismatch: false, declaration, build);
         warnings.AddRange(guard.Warnings);
         var repairs = guard.Repairs.Count > 0 ? guard.Repairs : null;
         var removals = guard.Removals.Count > 0 ? guard.Removals : null;

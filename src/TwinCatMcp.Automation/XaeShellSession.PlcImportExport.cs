@@ -122,6 +122,23 @@ public sealed partial class XaeShellSession
     /// The TwinCAT build XAE uses ("3.1.4026.27"): the remote manager's version (read only), else the TcVersion the
     /// open .tsproj records. Null when neither can be read.
     /// </summary>
+    /// <summary>The TwinCAT build XAE uses ("3.1.4024.78"), or null. See <see cref="TwinCatBuild"/>.</summary>
+    internal Task<string?> TwinCatBuildAsync(CancellationToken ct) => RunAsync(TwinCatBuild);
+
+    /// <summary>The build number XAE uses (4024, 4026), or null when it cannot be read.</summary>
+    internal async Task<int?> TwinCatBuildNumberAsync(CancellationToken ct)
+    {
+        try
+        {
+            return TwinCatBuilds.Parse(await TwinCatBuildAsync(ct));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or System.Runtime.InteropServices.COMException)
+        {
+            _logger.LogDebug(ex, "The TwinCAT build could not be read.");
+            return null;
+        }
+    }
+
     private string? TwinCatBuild()
     {
         try

@@ -188,11 +188,12 @@ public static class NwlEditor
     }
 
     /// <summary>Applies the operations in order and returns the new body.</summary>
-    public static NwlEditResult Apply(string body, IReadOnlyList<NwlElementOperation> operations, PlcSymbolContext? symbols = null)
+    /// <param name="build">The TwinCAT build the body is for (4024, 4026); null when unknown. It changes only what the notes say.</param>
+    public static NwlEditResult Apply(string body, IReadOnlyList<NwlElementOperation> operations, PlcSymbolContext? symbols = null, int? build = null)
     {
         if (!NwlNetworks.IsNwl(body))
             throw new ArgumentException($"The body is not FBD/LD (it is {GraphicalCodeRenderer.LanguageOf(body) ?? "ST"}); element operations work on FBD/LD only.");
-        var state = new State(GraphicalXml.Parse(body), symbols ?? PlcSymbolContext.Empty);
+        var state = new State(GraphicalXml.Parse(body), symbols ?? PlcSymbolContext.Empty, build);
         GraphicalEditScope? scope = null;
         for (var i = 0; i < operations.Count; i++)
         {
@@ -335,9 +336,10 @@ public static class NwlEditor
 
     // ---- the operations -----------------------------------------------------------------------------------
 
-    private sealed class State(XElement root, PlcSymbolContext symbols)
+    private sealed class State(XElement root, PlcSymbolContext symbols, int? build)
     {
         public XElement Root { get; } = root;
+        public int? Build { get; } = build;
         public PlcSymbolContext Symbols { get; } = symbols;
         public List<string> Notes { get; } = [];
         public List<string> Unchecked { get; } = [];
@@ -596,14 +598,15 @@ public static class NwlEditor
             string encoding;
             if (IsLd && TypeOf(input) != "BoxTreeOperand" && flagsObject is { Name.LocalName: "o" })
             {
-                // XAE's encoding for a box-fed pin (the feeding item's Flags) was measured from a PLCopen FBD import
-                // only (docs/GRAPHICAL_PROBES.md, Q2). In LD the exporter drops an edge on a box node (4026) and every
-                // box-node flag (4024), so an edge there is not written. A negation is written and said so.
+                // A negation in the feeding box's Flags is built into the code by 3.1.4024.78 and 3.1.4026.27, in LD as
+                // in FBD (docs/GRAPHICAL_PROBES.md, section 14: a negated REAL input fails to compile in both). The
+                // 3.1.4024 LD PLCopen export does not show it. An edge there has no measured encoding, so it is refused.
                 if ((modifier & (NwlFlags.RisingEdgeBit | NwlFlags.FallingEdgeBit)) != 0)
                     throw Error($"pin {index + 1} of box {op.ElementId} is fed by a {TypeOf(input)}. In LD an edge on such a pin has no measured encoding " +
-                                "(the probes measured it in FBD only, and the LD export drops it). Put the edge on a contact, or feed the pin from a variable.");
-                if (modifier != 0)
-                    Notes.Add($"box {op.ElementId}, pin {index + 1}: in LD the negation of a box-fed pin uses the FBD encoding (measured in FBD only; the 4024 LD export drops it). Build and check the view in XAE.");
+                                "(the LD export drops an edge on a box). Put the edge on a contact, or feed the pin from a variable.");
+                if (modifier != 0 && !TwinCatBuilds.Is4026OrLater(Build))
+                    Notes.Add($"box {op.ElementId}, pin {index + 1}: the negation is built into the code on TwinCAT 3.1.4024 too (measured), but the 3.1.4024 LD " +
+                              "PLCopen export does not show it. Check it in the stored body or the view, not in such an export.");
             }
             if (flagsObject is { Name.LocalName: "o" })
             {
