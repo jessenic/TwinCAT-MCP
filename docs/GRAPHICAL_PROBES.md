@@ -721,3 +721,12 @@ before the write covers only the object's PLC project, but the build compiles th
 `PlcEditTransactionE2eTests.A_build_does_not_call_an_old_error_of_a_same_named_object_in_another_plc_project_new`
 adds Plc2 whose MAIN has an old error and edits Plc1's MAIN with a build. On both builds the Plc2 lines
 (`...\Plc2\POUs\MAIN.TcPOU(5) : error: ...`) go to `OtherNewErrors` with a note, and the edit is kept.
+
+The extra build line has no file and only says that the build failed. While a compiler line (old or new) explains
+the failure, the server leaves it out of `NewErrors` and `OtherNewErrors`. Before, a clean edit with an old error
+elsewhere got it in `OtherNewErrors`.
+
+The live acceptance through the MCP server (server-launched shells, both builds) also showed that `build_project`
+read only the Error List: with the old error of PRG_Other it returned `Succeeded=false`, `ErrorCount=0` and no
+errors. A failed build with an empty Error List now takes the error lines the Build pane gained during the build,
+with file and line; `get_build_errors` reads the Build pane's last run the same way.

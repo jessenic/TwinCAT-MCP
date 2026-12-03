@@ -393,8 +393,92 @@ public sealed class PlcEditTransactionTests
         Assert.Equal(3, result.NewErrors.Count);
         Assert.All(result.NewErrors, e => Assert.Contains("bAlsoUndeclared", e.Description));
         Assert.DoesNotContain(result.OtherNewErrors, e => e.Description.Contains("bMissing"));
-        Assert.Single(result.OtherNewErrors);
-        Assert.StartsWith("Error:", result.OtherNewErrors[0].Description);
+        // The build's own failure line is explained by the compiler lines: it is not another new error.
+        Assert.Empty(result.OtherNewErrors);
+
+        // A clean edit: only the old error of PRG_Other fails the build. Before, its failure line was in OtherNewErrors.
+        var cleanBuilt = "------ Build started: Project: Plc1, Configuration: Debug TwinCAT RT (x64) ------\r\n" + OtherErrors(codeA, codeB) +
+                         "Compile complete -- 2 errors, 0 warnings\r\n" + summary + "\r\n" + projectError + "\r\n";
+        var clean = PlcEditTransaction.Assess(PlcVerifyMode.Build, false, "a check before the write", baseline, true,
+            PlcEditTransaction.RunMessages(baselineAfter, Panes(cleanBuilt)), true, Names, Edit);
+        Assert.True(clean.Passed);
+        Assert.Empty(clean.NewErrors);
+        Assert.Empty(clean.OtherNewErrors);
+
+        // A build that failed with no compiler line keeps its failure line: it is all there is to show.
+        var bare = PlcEditTransaction.Assess(PlcVerifyMode.Build, false, "a check before the write", [], true,
+            PlcEditTransaction.RunMessages(Panes(null), Panes(projectError + "\r\n")), true, Names, Edit);
+        Assert.Single(bare.OtherNewErrors);
+        Assert.StartsWith("Error:", bare.OtherNewErrors[0].Description);
+    }
+
+    [Theory]
+    [InlineData("Error: The operation could not be completed. Unspecified error", true)]
+    [InlineData("Error: Määrittämätön virhe. (Exception from HRESULT: 0x80004005 (E_FAIL))", true)]
+    [InlineData(@"C:\s\Scratch\Plc1\POUs\PRG_Edit.TcPOU(8) : error: The operation could not be completed", false)]
+    [InlineData("Error: Identifier 'bMissing' not defined", false)]
+    public void The_build_failure_line_is_told_apart_from_compiler_lines(string line, bool failureLine)
+        => Assert.Equal(failureLine, PlcEditTransaction.IsBuildFailureLine(new PlcIdeMessage("Build", "Error", line)));
+
+    [Theory]
+    [InlineData("", "Build complete -- 5 errors, 0 warnings : no download possible!", "Error: The operation could not be completed. Unspecified error")]
+    [InlineData("C0046: ", "Build complete -- 5 errors, 0 warnings : No download possible", "Error: Unspecified error. (Exception from HRESULT: 0x80004005 (E_FAIL))")]
+    public void A_failed_build_takes_its_errors_from_the_build_pane_when_the_error_list_is_empty(string code, string summary, string projectError)
+    {
+        // Measured on 4024 and 4026: the build_project result was Succeeded=false with no errors, because only the
+        // Error List was read and it stays empty in an automation-launched XAE.
+        var before = Panes("old text of a check\r\n" + Line(Other, 6, code, "Identifier 'bOld' not defined") + "Compile complete -- 1 errors, 0 warnings\r\n");
+        var built = "------ Build started: Project: Plc1, Configuration: Debug TwinCAT RT (x64) ------\r\n" +
+                    Line(Other, 6, code, "Identifier 'bMissing' not defined") + Line(Edit, 12, code, "Cannot convert type 'REAL' to type 'ANY_BIT'") +
+                    "Compile complete -- 2 errors, 0 warnings\r\n" + summary + "\r\n" + projectError + "\r\n";
+        var after = new PlcIdeMessageSnapshot([new BuildErrorInfo("Warning", "listed warning", null, null, 0)],
+            new Dictionary<string, string> { ["Build"] = built, ["TwinCAT"] = "WRN | build failed\r\n" }, []);
+
+        var errors = PlcEditTransaction.PaneBuildErrors(before, after);
+        Assert.Equal(2, errors.Count);
+        Assert.All(errors, e => Assert.Equal("Error", e.Severity));
+        Assert.Equal(Other, errors[0].FileName);
+        Assert.Equal(6, errors[0].Line);
+        Assert.Contains("bMissing", errors[0].Description);
+        Assert.Equal(Edit, errors[1].FileName);
+        Assert.Equal(12, errors[1].Line);
+        Assert.DoesNotContain(errors, e => e.Description.Contains("bOld"));
+
+        // Only the failure line: it is the error shown.
+        var bare = PlcEditTransaction.PaneBuildErrors(Panes(null), Panes(projectError + "\r\n"));
+        Assert.Single(bare);
+        Assert.Null(bare[0].FileName);
+    }
+
+    [Fact]
+    public void Get_build_errors_takes_the_last_run_of_the_build_pane_when_the_error_list_is_empty()
+    {
+        // Two checks appended to the Build pane: only the second one's lines are the current errors.
+        var pane = Check4024(OtherErrors("", ""), 2) + Check4024(Line(Edit, 8, "", "Identifier 'bNew' not defined"), 1);
+        var errors = PlcEditTransaction.LastRunPaneErrors(Panes(pane, "error in a pane without a compiler run\r\n"));
+        Assert.Single(errors);
+        Assert.Contains("bNew", errors[0].Description);
+        Assert.Equal(Edit, errors[0].FileName);
+        Assert.Equal(8, errors[0].Line);
+
+        // A build: the pane was cleared, and the compiler lines end with two summary lines in a row.
+        var build = "------ Build started: Project: Plc1, Configuration: Debug TwinCAT RT (x64) ------\r\n" + OtherErrors("", "") +
+                    "Compile complete -- 2 errors, 0 warnings\r\nBuild complete -- 2 errors, 0 warnings : no download possible!\r\n" +
+                    "------ Build started: Project: Scratch, Configuration: Release TwinCAT RT (x64) ------\r\n" +
+                    "Error: The operation could not be completed. Unspecified error\r\n" +
+                    "========== Build: 0 succeeded or up-to-date, 2 failed, 0 skipped ==========\r\n";
+        var built = PlcEditTransaction.LastRunPaneErrors(Panes(build));
+        Assert.Equal(2, built.Count);
+        Assert.All(built, e => Assert.Contains("bMissing", e.Description));
+
+        // A check appended after that build: only the check's lines.
+        var checkedAfter = PlcEditTransaction.LastRunPaneErrors(Panes(build + Check4024(Line(Edit, 8, "", "Identifier 'bNew' not defined"), 1)));
+        Assert.Single(checkedAfter);
+        Assert.Contains("bNew", checkedAfter[0].Description);
+
+        // A pane that never had a summary line gives nothing; neither does a clean run.
+        Assert.Empty(PlcEditTransaction.LastRunPaneErrors(Panes("text with an error word but no run\r\n")));
+        Assert.Empty(PlcEditTransaction.LastRunPaneErrors(Panes(Check4024(OtherErrors("", ""), 2) + "Compile complete -- 0 errors, 0 warnings\r\n")));
     }
 
     [Fact]

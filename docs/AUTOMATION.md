@@ -691,7 +691,10 @@ declaration of the same call; the operations are checked against that declaratio
    the message text after that path. A message from another PLC project never belongs to
    the object. `OtherNewErrors` lists new errors elsewhere. The check covers only the
    object's PLC project and the build covers the solution, so with `verify=build` old errors
-   of other PLC projects show up in `OtherNewErrors`, with a note. Errors are
+   of other PLC projects show up in `OtherNewErrors`, with a note. A failed build adds a line
+   of its own without a file (`Error: ... 0x80004005 (E_FAIL)` on 4026, `Error: The
+   operation could not be completed. ...` on 4024). It is not listed while a compiler line,
+   old or new, explains the failure. Errors are
    compared without line numbers, because an edit moves them. Both the Error List and the
    output panes are read: the Error List of an XAE started by automation can stay empty.
    CheckAllObjects and the build write their compiler lines to the Build pane (measured on
@@ -1182,6 +1185,11 @@ These change what existing callers get:
   tools and the file tools take the same rule; the file tools use the build the project pins.
 - `set_pin_modifier` on a box-fed pin in LD: the note now says that 3.1.4024 compiles the
   negation and only its LD export hides it (before: "measured in FBD only").
+- A failed `build_project` with an empty Error List lists the Build pane's compiler lines in
+  `Errors` and counts them in `ErrorCount` (before: `Succeeded=false` with no errors).
+  `get_build_errors` reads the Build pane's last run in that case (before: an empty list).
+- `edit_plc_object` with `verify=build` no longer lists the build's own failure line in
+  `OtherNewErrors` while a compiler line explains the failure.
 - `EditResult.RelativePath` is the file's path relative to the project root (before: the
   object name).
 
@@ -1210,6 +1218,13 @@ interrupted safely and may have changed the project.
 `check_plc_objects` returns the compiler's boolean verdict in `Value`;
 `Succeeded` reports whether the call completed. `check_xae_variable_links` reports
 command completion, not a validation verdict. Use `get_build_errors` for diagnostics.
+
+The Error List of an XAE that automation started stays empty (measured on 4024 and 4026);
+the compiler lines are in the Build pane. So a failed `build_project` with an empty Error
+List takes its errors from the lines the Build pane gained during the build, with the file
+and line each line starts with. The build's own failure line (no file) is left out when a
+compiler line explains the failure. `get_build_errors` with an empty Error List reads the
+error lines of the last build or check in the Build pane (after the summary line before it).
 The check changes nothing, so its failures never set `MayHaveApplied`; the same holds for
 `generate_xae_mappings` when it fails before the command runs (the item could not be
 selected in Solution Explorer, or XAE does not offer the command).

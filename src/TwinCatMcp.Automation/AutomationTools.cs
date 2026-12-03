@@ -106,6 +106,7 @@ public static class AutomationTools
         => Serialize(await session.GetProjectStatusAsync(cancellationToken));
 
     [McpServerTool, Description("Builds the open XAE project (or one of its solution configurations) and reports the resulting error/warning list. " +
+        "When the build fails and the Error List is empty (an XAE started by automation keeps it empty), the errors are the compiler lines of the Build pane, with file and line. " +
         "Result.WrittenObjectWarnings lists code written in this session that is empty, changed or missing from its file after the build (a build with 0 errors does not prove the code is there); " +
         "WrittenCodeLost=true marks a loss among them (empty, reverted to the text from before the write, object gone, not in the file): the build then ran WITHOUT the written code, whatever Succeeded says, " +
         "and save_project will fail on the same objects. " +
@@ -130,7 +131,8 @@ public static class AutomationTools
         => await GuardedBuildOperation(session, safety, "Clean", configuration, dryRun,
             (s, cfg, ct) => s.CleanAsync(cfg, ct), cancellationToken);
 
-    [McpServerTool, Description("Reads the XAE Shell's current error list (from the last build) without triggering a new build.")]
+    [McpServerTool, Description("Reads the XAE Shell's current error list (from the last build) without triggering a new build. " +
+        "When the Error List is empty (an XAE started by automation keeps it empty), it reads the error lines of the last build or check in the Build pane.")]
     public static async Task<string> GetBuildErrors(XaeShellSession session, CancellationToken cancellationToken = default)
         => Serialize(await session.GetBuildErrorsAsync(cancellationToken));
 

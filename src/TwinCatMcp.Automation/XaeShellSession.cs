@@ -332,7 +332,18 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
     public Task<BuildResult> BuildAsync(string? configuration, CancellationToken ct) =>
         RunAsync(() =>
         {
+            var problems = new List<string>();
+            var before = ReadPlcMessages(problems);
             var result = RunBuildOperation(build: true, configuration);
+            // The Error List of an automation-launched XAE stays empty (measured on 4024 and 4026): the compiler lines
+            // are in the Build pane, so a failed build without listed errors takes them from there.
+            if (!result.Succeeded && result.ErrorCount == 0)
+            {
+                var (after, _) = SettledMessages(before, verdict: false, problems);
+                var fromPanes = PlcEditTransaction.PaneBuildErrors(before, after);
+                if (fromPanes.Count > 0)
+                    result = result with { ErrorCount = fromPanes.Count, Errors = fromPanes };
+            }
             // A build saves the project; objects this session wrote must still hold their text, in the IDE and on disk.
             // The check only looks: save_project reports the same findings again and fails on the loud ones.
             var findings = CheckWrittenObjects(disk: true, repair: false, acknowledge: false);
@@ -347,7 +358,15 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
         RunAsync(() => RunBuildOperation(build: false, configuration));
 
     public Task<BuildResult> GetBuildErrorsAsync(CancellationToken ct) =>
-        RunAsync(() => new BuildResult(Succeeded: true, 0, 0, ReadErrorList()));
+        RunAsync(() =>
+        {
+            var errors = ReadErrorList();
+            if (errors.Count > 0)
+                return new BuildResult(Succeeded: true, 0, 0, errors);
+            // An automation-launched XAE leaves the Error List empty (measured): the last run's lines in the Build pane.
+            var fromPanes = PlcEditTransaction.LastRunPaneErrors(ReadPlcMessages([]));
+            return new BuildResult(Succeeded: true, fromPanes.Count, 0, fromPanes);
+        });
 
     public Task<IReadOnlyList<IoDevice>> ListIoDevicesAsync(CancellationToken ct) =>
         RunAsync(() =>

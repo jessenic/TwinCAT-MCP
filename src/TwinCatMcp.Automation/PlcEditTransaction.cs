@@ -207,6 +207,75 @@ public static class PlcEditTransaction
             .ToList();
     }
 
+    /// <summary>
+    /// The line a failed build adds after the compiler's lines (measured): "Error: &lt;unspecified error&gt; (Exception from
+    /// HRESULT: 0x80004005 (E_FAIL))" on 4026, "Error: The operation could not be completed. &lt;unspecified error&gt;" on
+    /// 4024. It has no file and names no error of its own.
+    /// </summary>
+    public static bool IsBuildFailureLine(PlcIdeMessage message)
+    {
+        if (message.File is { Length: > 0 } || Located(message).Path is not null)
+            return false;
+        var text = message.Description.Trim();
+        return text.StartsWith("Error:", StringComparison.OrdinalIgnoreCase) &&
+               (text.Contains("0x80004005", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("The operation could not be completed", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static readonly Regex FirstNumber = new(@"\(\s*(\d+)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The errors of a build from the output panes, for when the Error List has none (the Error List of an
+    /// automation-launched XAE stays empty, measured on 4024 and 4026): the error lines each pane gained during the
+    /// build, with the file and line the compiler line starts with.
+    /// </summary>
+    public static IReadOnlyList<BuildErrorInfo> PaneBuildErrors(PlcIdeMessageSnapshot beforeRun, PlcIdeMessageSnapshot afterRun)
+        => ToBuildErrors(RunMessages(beforeRun, afterRun with { ErrorList = [] }));
+
+    /// <summary>
+    /// The error lines of the last run in each pane a compiler run wrote to, for get_build_errors when the Error List
+    /// has none: the lines up to the last summary line ("Build complete -- ...", "Compile complete -- ..."), after the
+    /// summary of the run before it.
+    /// </summary>
+    public static IReadOnlyList<BuildErrorInfo> LastRunPaneErrors(PlcIdeMessageSnapshot snapshot)
+    {
+        List<PlcIdeMessage> errors = [];
+        foreach (var (pane, text) in snapshot.Panes)
+        {
+            var lines = text.Split('\n');
+            var summaries = lines.Select((l, i) => (l, i)).Where(x => Summary.IsMatch(x.l.Trim())).Select(x => x.i).ToList();
+            if (summaries.Count == 0)
+                continue; // not a pane a compiler run wrote to
+            // A build can end with "Compile complete -- ..." and then "Build complete -- ...": both close the same run.
+            var end = summaries[^1];
+            var previous = end - 1;
+            while (previous >= 0 && lines[previous].Trim().Length == 0)
+                previous--;
+            if (previous >= 0 && lines[end].Trim().StartsWith("Build", StringComparison.OrdinalIgnoreCase) &&
+                Summary.Match(lines[previous].Trim()) is { Success: true } compile && compile.Groups[1].Value.Equals("Compile", StringComparison.OrdinalIgnoreCase))
+                end = previous;
+            var start = summaries.LastOrDefault(i => i < end, -1) + 1;
+            errors.AddRange(ErrorLines(string.Join('\n', lines[start..end])).Select(l => new PlcIdeMessage(pane, "Error", l)));
+        }
+        return ToBuildErrors(errors);
+    }
+
+    // The build's own failure line only counts when no compiler line explains the failure.
+    private static List<BuildErrorInfo> ToBuildErrors(IReadOnlyList<PlcIdeMessage> messages)
+        => messages.Where(m => !IsBuildFailureLine(m) || messages.All(IsBuildFailureLine)).Take(MaxMessages).Select(m =>
+        {
+            var match = LeadingPath.Match(m.Description);
+            string? file = null;
+            var line = 0;
+            if (match.Success)
+            {
+                file = match.Groups["path"].Value.Trim();
+                if (FirstNumber.Match(m.Description, match.Length) is { Success: true } number && number.Index == match.Length)
+                    _ = int.TryParse(number.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out line);
+            }
+            return new BuildErrorInfo("Error", m.Description, Project: null, FileName: file, Line: line);
+        }).ToList();
+
     /// <summary>The text a pane gained between two reads: the new part when the pane was appended to, all of it when it was cleared.</summary>
     public static string PaneDelta(string? before, string? after)
     {
@@ -330,8 +399,13 @@ public static class PlcEditTransaction
         var counts = baseline.Where(IsError).GroupBy(Key).ToDictionary(g => g.Key, g => g.Count());
         var mine = new List<PlcIdeMessage>();
         var other = new List<PlcIdeMessage>();
+        // A failed build adds one line of its own after the compiler's lines. It says only that the build failed, so it
+        // is not an error of its own while the run has a compiler error (old or new) that explains it.
+        var explained = after.Any(m => IsError(m) && !IsBuildFailureLine(m));
         foreach (var message in after.Where(IsError))
         {
+            if (explained && IsBuildFailureLine(message))
+                continue;
             var key = Key(message);
             if (counts.TryGetValue(key, out var count) && count > 0)
             {
