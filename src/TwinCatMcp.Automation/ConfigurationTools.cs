@@ -142,9 +142,13 @@ public static class ConfigurationTools
         "Every file is checked first, also in a dry run: strict UTF-8, a TcPlcObject root whose object element fits the extension, Name equal to the file name, an Id, " +
         "no Name or Id twice in the batch, no object of that name in the target folder, no Id already used in the solution's PLC files (file index), and FBD/LD and CFC bodies " +
         "that pass the format rules of write_plc_object_implementation. If any file fails, nothing is imported; Value.Files lists the problems and warnings per file. " +
-        "dryRun=true returns that check with Succeeded=true when the import would be started. Save and build afterwards. Audited.")]
+        "dryRun=true returns that check with Succeeded=true when the import would be started. After the import the parent is read again and each file is matched " +
+        "with the object it produced (Value.Import.Check.Files: tree path, kind, GUID, children, and whether each declaration and body equals the file; graphical " +
+        "bodies by fingerprint). XAE can throw and still import some files of a batch (measured); the result names the objects this call created. " +
+        "rollbackOnFailure=true deletes them again when the import or the check fails. Succeeded only when every file produced its object. Save and build afterwards. Audited.")]
     public static async Task<string> ImportPlcSourceFiles(XaeShellSession session, SafetyGate safety, PlcProjectIndex index, string parentTreePath, string[] filePaths, bool dryRun = false,
         [Description("Report FBD/LD/CFC bodies that break a format rule as warnings and import them anyway. Default false.")] bool allowGraphicalRuleViolations = false,
+        [Description("When the import throws or the post-check fails, delete the objects this call created. Default false.")] bool rollbackOnFailure = false,
         CancellationToken cancellationToken = default)
     {
         var decision = safety.CheckAutomationOperation("ImportPlcSourceFiles", parentTreePath);
@@ -158,8 +162,9 @@ public static class ConfigurationTools
         if (!report.Passed)
             return JsonSerializer.Serialize(new ConfigurationOperationResult(false, false, false, decision.Reason, check, report.Error + ". Nothing was imported."));
         var paths = report.Files.Select(f => f.Path).ToArray();
-        return await Mutate(safety, "ImportPlcSourceFiles", parentTreePath, false, async () => new { Imported = await session.ImportPlcFilesAsync(parentTreePath, paths, cancellationToken), check.Files },
-            denial: decision);
+        var outcome = await session.ImportPlcFilesCheckedAsync(parentTreePath, paths, rollbackOnFailure, decision.Reason, cancellationToken);
+        return JsonSerializer.Serialize(new ConfigurationOperationResult(outcome.Applied, outcome.Succeeded, false, decision.Reason,
+            new { Imported = paths, Import = outcome, check.Files }, outcome.Error, MayHaveApplied: !outcome.Succeeded && outcome.Applied));
     }
 
     /// <summary>

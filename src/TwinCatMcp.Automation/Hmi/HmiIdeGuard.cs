@@ -23,7 +23,9 @@ public static class HmiIdeGuard
     /// Visible windows of the process that are owned by a disabled window: that is what a modal dialog looks like,
     /// for Win32 dialogs (#32770) and WPF windows (HwndWrapper) alike.
     /// </summary>
-    public static IReadOnlyList<HmiIdeDialog> FindModalDialogs(int processId)
+    /// <param name="includeOwnerless">Also report visible dialog windows (#32770) that have no owner. With the IDE hidden,
+    /// XAE's message box for a native import name conflict has no owner and was missed otherwise (measured on 4026).</param>
+    public static IReadOnlyList<HmiIdeDialog> FindModalDialogs(int processId, bool includeOwnerless = false)
     {
         if (!OperatingSystem.IsWindows() || processId <= 0)
             return [];
@@ -34,7 +36,8 @@ public static class HmiIdeGuard
             if (pid != processId || !IsWindowVisible(window))
                 return true;
             var owner = GetWindow(window, GwOwner);
-            if (owner == 0 || IsWindowEnabled(owner))
+            var ownerless = includeOwnerless && owner == 0 && ClassOf(window) == "#32770";
+            if (!ownerless && (owner == 0 || IsWindowEnabled(owner)))
                 return true;
             var texts = new List<string>();
             var buttons = new List<string>();

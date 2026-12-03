@@ -1078,7 +1078,7 @@ public sealed partial class XaeShellSession
     /// unsaved changes) while watching the XAE process for dialogs: a dialog is reported with its title and text
     /// and never answered. The call itself keeps waiting in XAE until somebody answers the dialog there.
     /// </summary>
-    private async Task<T> RunWatchingDialogsAsync<T>(Func<T> work, string what, CancellationToken ct)
+    private async Task<T> RunWatchingDialogsAsync<T>(Func<T> work, string what, CancellationToken ct, bool includeOwnerless = false)
     {
         var call = RunAsync(work);
         while (!call.IsCompleted)
@@ -1088,7 +1088,7 @@ public sealed partial class XaeShellSession
             if (call.IsCompleted)
                 break;
             var pid = XaeProcessId;
-            if (pid > 0 && Hmi.HmiIdeGuard.FindModalDialogs(pid) is { Count: > 0 } dialogs)
+            if (pid > 0 && Hmi.HmiIdeGuard.FindModalDialogs(pid, includeOwnerless) is { Count: > 0 } dialogs)
                 throw new XaeDialogBlockedException(pid, dialogs, what);
         }
         return await call;

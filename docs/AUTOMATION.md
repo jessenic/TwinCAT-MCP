@@ -260,19 +260,54 @@ A write changes the IDE's project. Run `save_project` to put it on disk.
   extension (`.TcPOU`, `.TcGVL`, `.plcproj`, `.tsproj`, `.sln`, ...), and not inside a PLC
   project folder of the open solution.
 - An existing file is refused unless `overwrite=true`.
+- Several tree paths may be joined with `;`. They must belong to one PLC project.
+- The PLC project node itself (the whole project) needs `exportWholeProject=true`.
 
-After the export the file must exist, be non-empty and (when it was replaced) be newer.
-`dryRun=true` runs these checks and returns `Succeeded=true` with what it would write in
+The export always includes children (actions, methods, properties, transitions). XAE writes
+to a temporary file next to the target. The server reads that file and compares it with the
+tree: every selected object and every child must be in it. A missing object or child fails
+the export, and the target is not touched. Then the temporary file is moved to the target.
+The result holds the manifest (objects, children, languages, folders, hash).
+Objects without a plain-text declaration are a warning by name; `requirePlainText=true`
+makes them an error. TwinCAT 4024 writes no plain-text declarations.
+`dryRun=true` runs the checks and returns `Succeeded=true` with what it would write in
 `Detail`.
 
 `import_plc_object` reads the file first: strict UTF-8 (or UTF-16 with a byte order mark),
 well-formed, root `<project>` in the PLCopen TC6 namespace. A file that fails is refused and
-XAE is not called. `Detail` lists each object with its landing path (from the file's project
-structure), language and children. `Warnings` name objects without a folder (they land in
-the project root) and declarations stored only as PLCopen variables (their comments and
-pragmas are not in the file). `dryRun=true` also resolves the PLC project, looks up each
-landing path and warns about objects that exist already, and returns `Succeeded=true`. What
-XAE does on a name conflict (error, rename or replace) is not verified.
+XAE is not called. The PLC project is `plcProjectTreePath` (`parentTreePath` is an old
+alias). The plan lists each object with its landing path, language and children, the
+folders that would be created and the conflicts with the whole tree (also GVLs, DUTs and
+library references). `dryRun=true` returns the plan and changes nothing.
+
+`onConflict` says what to do when an object exists:
+
+- `fail` (default): any conflict refuses the import. XAE is not called.
+- `skip`: XAE keeps the existing object. The post-check makes sure it did not change.
+- `rename`: XAE imports a copy as `Name_1` with new GUIDs. The original must stay unchanged.
+- `replace`: only a function block over a function block in the same folder, with the same
+  language, and only on TwinCAT 4026 or later. On 4026 XAE replaces in place, keeps the
+  GUIDs and deletes children that are not in the file. Those children are listed, and the
+  import is refused unless `allowChildRemoval=true`. On 4024 XAE gives the object a new GUID
+  and keeps old bodies, so replace is refused there.
+
+A name that exists in another folder is always refused. `targetFolder` puts the objects in
+a folder of the PLC project: the server rewrites the file's project structure in a copy.
+Variables with `%I` or `%Q` addresses in a replaced object are listed as a warning. XAE
+keeps their links by symbol name.
+
+A replace first saves the project, then backs up every replaced object (native file and
+PLCopen export) and snapshots the tree. After the import the server snapshots again and
+checks: the objects exist with the expected kind, language and children; ST bodies equal
+the file; no unexpected `Name_N` objects; nothing outside the plan was removed; GUIDs did not
+change. Fingerprints before and after are listed. The import succeeds only when all hold.
+When the check fails and `restoreOnFailure=true` (default), every changed replaced object is
+deleted and its backup is imported natively (the restore route proven in
+GRAPHICAL_PROBES.md). Nothing is built or saved between the delete and the re-import. The
+result lists the state of each object and the backup path.
+
+The name-conflict dialog of a native import has no owner window. The dialog watch of both
+import tools also looks for such windows.
 
 `import_plc_source_files` checks every file, also in a dry run, before anything is imported:
 
@@ -290,6 +325,12 @@ XAE does on a name conflict (error, rename or replace) is not verified.
 
 If one file fails, nothing is imported. `Value.Files` lists the problems and warnings per
 file, and `Value.Notes` says which sources were compared.
+
+After the import the server compares the parent folder before and after. `Value.Import`
+lists per file: the created tree path, kind, GUID, children, and whether declarations and
+bodies equal the file. XAE can throw in a batch and still have imported some files; the
+result then says which files produced objects. `rollbackOnFailure=true` deletes the objects
+this call created when the check fails.
 
 ### Verified writes
 

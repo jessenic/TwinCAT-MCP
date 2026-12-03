@@ -362,3 +362,8 @@ transition) has no proven route, so the server refuses to recreate it. 4024 was 
   proven for a function block) and refuses
   to recreate a deleted member.
 - A restore writes through the bare setter, so an item that a broken TypeList unbound can be repaired.
+- `import_plc_object` maps `onConflict` to the options of section 7: `skip` to 3, `rename` to 2, and `replace`
+  to 1 only on 4026 and later, for a function block over a function block. `fail` refuses before XAE is called.
+- `export_plc_object` always passes `true` for children and checks the file against the tree.
+- The dialog watch of both import tools also reports ownerless dialogs.
+- A failed replace is restored by the same delete and native import route.

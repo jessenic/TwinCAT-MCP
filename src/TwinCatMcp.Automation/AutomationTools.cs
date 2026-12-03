@@ -709,47 +709,77 @@ public static class AutomationTools
         return Serialize(result);
     }
 
-    [McpServerTool, Description("Imports a PLCopen XML file into the PLC project. PLCopen is the route for NEW objects and for moving objects " +
-        "between projects, not for editing an existing diagram: the import converts graphical bodies and may change Ids and layout; edit an existing " +
-        "body with WritePlcObjectImplementation or EditPlcObjectNetwork. Imported objects land at the paths recorded in the file (relative to the PLC " +
-        "project root), not under the given parent. The file is read first: it must be strict UTF-8 (or UTF-16 with BOM), well-formed and a PLCopen " +
-        "<project>; otherwise nothing is imported. dryRun=true reads the file, resolves the PLC project and returns Succeeded=true with what would " +
-        "land where (Detail) and, in Warnings, objects that exist already at a landing path and declarations stored without their text. What XAE does " +
-        "on a name conflict is not verified. Run SaveProject afterwards. Not gated by the safety toggles — recorded to the audit log.")]
+    [McpServerTool, Description("Imports a PLCopen XML file into a PLC project. PLCopen is the route for NEW objects and for moving objects between projects, " +
+        "not for editing an existing diagram: the import converts graphical bodies (Ids renumbered, type caches cleared, EN/ENO dropped) and on 3.1.4024 rebuilds " +
+        "declarations; edit an existing body with WritePlcObjectImplementation or EditPlcObjectNetwork. Objects land at the folders the file records " +
+        "(relative to the PLC project root); targetFolder puts them all under one folder (a staged copy is imported, the file is not changed). " +
+        "The file is read first (strict UTF-8 or UTF-16 with BOM, well-formed, a PLCopen <project>) and every object in it, also global variable lists, " +
+        "data types, objects listed only in its project structure and library references, is compared with the whole PLC project tree. " +
+        "onConflict says what happens to an object that exists already at its landing path: fail (default) refuses the import before XAE is called; " +
+        "replace replaces it in place (TwinCAT 3.1.4026 and later only, function blocks only; it deletes children the file does not hold, which needs " +
+        "allowChildRemoval=true; the project is saved first and every replaced object is backed up with its native file); skip leaves it as it is; " +
+        "rename imports a copy named Name_1. A name used in another folder is always refused. dryRun=true returns the plan: landing path, conflict and " +
+        "action per object, folders that would be created, and refusals; Succeeded=true when the import would run. After the import a post-check compares " +
+        "the tree before and after: every object of the file must exist with its children and language and with the ST bodies of the file, no unexpected " +
+        "Name_N object may appear, and nothing may be removed that the plan did not name; GUID changes and removed children are listed, and for replaced " +
+        "objects the fingerprint of each part before and after. Succeeded only when the check passes. A failed replace restores each replaced object by " +
+        "deleting it and importing its native file from the backup (the route measured to give back the same object); nothing is built or saved in between. " +
+        "Variables with %I/%Q addresses in replaced objects are listed. Run SaveProject afterwards. Not gated by the safety toggles; recorded to the audit log.")]
     public static async Task<string> ImportPlcObject(
         XaeShellSession session,
         SafetyGate safety,
-        [Description("Tree path identifying the target PLC project (any path inside it works), e.g. 'TIPC^MyPlcProject^MyPlcProject Project'.")] string parentTreePath,
-        [Description("Absolute path of the PLCopen XML file to import (from a previous ExportPlcObject).")] string exportFilePath,
-        [Description("If true, check the file and the target and report what would be imported, without importing anything. Default false.")] bool dryRun = false,
+        [Description("Tree path of the target PLC project (any path inside it works), e.g. 'TIPC^MyPlcProject^MyPlcProject Project'.")] string? plcProjectTreePath = null,
+        [Description("Absolute path of the PLCopen XML file to import (from a previous ExportPlcObject).")] string? exportFilePath = null,
+        [Description("If true, check the file and plan the import against the tree, without importing anything. Default false.")] bool dryRun = false,
+        [Description("What to do with an object that exists already at its landing path: fail (default), replace, skip or rename.")] string onConflict = "fail",
+        [Description("Optional folder (caret path relative to the PLC project, e.g. 'POUs^Imported') to put every object of the file under.")] string? targetFolder = null,
+        [Description("Replace only: accept that the replace deletes children (actions, methods, properties) that the file does not hold. Default false.")] bool allowChildRemoval = false,
+        [Description("Replace only: after a failed post-check, restore the replaced objects from their backups. Default true.")] bool restoreOnFailure = true,
+        [Description("Old name of plcProjectTreePath; still accepted.")] string? parentTreePath = null,
         CancellationToken cancellationToken = default)
     {
-        var decision = safety.CheckAutomationOperation("ImportPlcObject", $"{parentTreePath} <- {exportFilePath}");
+        var project = string.IsNullOrWhiteSpace(plcProjectTreePath) ? parentTreePath : plcProjectTreePath;
+        if (string.IsNullOrWhiteSpace(project) || string.IsNullOrWhiteSpace(exportFilePath))
+            return Serialize(new PlcImportResult(false, false, "Give plcProjectTreePath and exportFilePath. Nothing was imported.", "", null));
+        var decision = safety.CheckAutomationOperation("ImportPlcObject", $"{project} <- {exportFilePath}");
         if (!dryRun && !decision.IsAllowed)
-            return Serialize(new AutomationOperationResult(Applied: false, Succeeded: false, Error: null, decision.Reason, Detail: null));
+            return Serialize(new PlcImportResult(Applied: false, Succeeded: false, Error: null, decision.Reason, Detail: null));
 
-        return Serialize(await session.ImportPlcObjectAsync(parentTreePath, exportFilePath, dryRun, decision.Reason, cancellationToken));
+        var result = await session.ImportPlcObjectAsync(project, exportFilePath,
+            new PlcImportOptions(dryRun, onConflict, targetFolder, allowChildRemoval, restoreOnFailure), decision.Reason, cancellationToken);
+        if (!dryRun && result.Applied)
+            safety.RecordOutcome("ImportPlcObject", project, PlcWriteProtocol.AuditDetails(false, null, null,
+                result.Backups is { Count: > 0 } b ? string.Join(";", b.Select(x => x.BackupPath)) : null,
+                result.Succeeded ? "post-check passed" : "post-check failed" + (result.Restore is { } r ? $"; restore: {string.Join(", ", r.GroupBy(p => p.State).Select(g => $"{g.Count()} {g.Key}"))}" : ""),
+                $"PLCopen import, onConflict={onConflict}"));
+        return Serialize(result);
     }
 
-    [McpServerTool, Description("Exports a PLC object (POU/GVL/DUT/folder) from the project tree to a PLCopen XML file on disk — the supported " +
-        "way to move an object to another project. The target must be an absolute local path outside the PLC project folders, without a TwinCAT " +
-        "file extension (.TcPOU, .plcproj, ...); an existing file is refused unless overwrite=true. Tree path segments containing '.' or ';' are refused, " +
-        "because the PLCopen selection uses them as separators. dryRun=true resolves the object, checks the target and returns Succeeded=true with what " +
-        "would be written (Detail). Not gated by the safety toggles — recorded to the audit log (it writes to disk, like a source edit).")]
+    [McpServerTool, Description("Exports PLC objects (POUs, GVLs, DUTs, folders) to a PLCopen XML file, the supported way to move objects to another project. " +
+        "Several tree paths of one PLC project may be joined with ';'. The PLC project node itself exports the whole project, only with exportWholeProject=true. " +
+        "Tree path segments containing '.' or ';' are refused, because the PLCopen selection uses them as separators. Each object is exported with its actions, " +
+        "methods and properties. XAE writes to a temp file next to the target; the file is then compared with the tree, and a missing object or child fails " +
+        "the export, with the list. Declarations the file holds only as PLCopen variables (no plain text: comments, pragmas and access modifiers are lost on " +
+        "import; TwinCAT 3.1.4024 never writes plain text) are named in Warnings, or fail the export with requirePlainText=true. Only a complete file is moved " +
+        "into place. The target must be an absolute local path outside the PLC project folders, without a TwinCAT file extension; an existing file is refused " +
+        "unless overwrite=true. Returns the manifest: objects, children, languages, folders, GUIDs and hashes. dryRun=true resolves the selection, checks " +
+        "the target and lists what the file should hold. Not gated by the safety toggles; recorded to the audit log (it writes to disk).")]
     public static async Task<string> ExportPlcObject(
         XaeShellSession session,
         SafetyGate safety,
-        [Description("Tree path of the object to export, as reported by GetProjectTree.")] string treePath,
+        [Description("Tree path of the object or folder to export, as reported by GetProjectTree; several joined with ';'.")] string treePath,
         [Description("Absolute path of the PLCopen XML file to write (conventionally '.xml').")] string exportFilePath,
-        [Description("If true, check the object and the target and report what would be exported, without writing anything. Default false.")] bool dryRun = false,
+        [Description("If true, check the selection and the target and report what would be exported, without writing anything. Default false.")] bool dryRun = false,
         [Description("Replace the file if it exists. Default false: an existing file is refused.")] bool overwrite = false,
+        [Description("Required to export the whole PLC project (treePath is the PLC project node). Default false.")] bool exportWholeProject = false,
+        [Description("Fail when a declaration is not in the file as plain text, instead of warning. Default false.")] bool requirePlainText = false,
         CancellationToken cancellationToken = default)
     {
         var decision = safety.CheckAutomationOperation("ExportPlcObject", $"{treePath} -> {exportFilePath}");
         if (!dryRun && !decision.IsAllowed)
-            return Serialize(new AutomationOperationResult(Applied: false, Succeeded: false, Error: null, decision.Reason, Detail: null));
+            return Serialize(new PlcExportResult(Applied: false, Succeeded: false, Error: null, decision.Reason, Detail: null));
 
-        return Serialize(await session.ExportPlcObjectAsync(treePath, exportFilePath, overwrite, dryRun, decision.Reason, cancellationToken));
+        return Serialize(await session.ExportPlcObjectAsync(treePath, exportFilePath, overwrite, dryRun, decision.Reason, cancellationToken, exportWholeProject, requirePlainText));
     }
 
     private static async Task<string> GuardedBuildOperation(
