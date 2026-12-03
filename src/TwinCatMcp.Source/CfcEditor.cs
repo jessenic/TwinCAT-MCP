@@ -247,11 +247,12 @@ public static class CfcEditor
             foreach (var pin in e.Pins)
             {
                 var modifiers = (pin.Negated ? " negated" : "") + (pin.SetReset is { } sr and not "None" ? " " + sr.ToLowerInvariant() : "");
-                var links = pin.IsInput
-                    ? doc.ConnectionsTo(pin.Id).Select(c => doc.Pins.TryGetValue(c.SourcePinId, out var s) ? $"from {s.Owner.Id} {s.Label}" : $"from missing pin {c.SourcePinId}")
-                    : doc.ConnectionsFrom(pin.Id).Select(c => doc.Pins.TryGetValue(c.DestPinId, out var d) ? $"to {d.Owner.Id} {d.Label}" : $"to missing pin {c.DestPinId}");
+                var from = doc.ConnectionsTo(pin.Id).Select(c => doc.Pins.TryGetValue(c.SourcePinId, out var s) ? $"from {s.Owner.Id} {s.Label}" : $"from missing pin {c.SourcePinId}");
+                var to = doc.ConnectionsFrom(pin.Id).Select(c => doc.Pins.TryGetValue(c.DestPinId, out var d) ? $"to {d.Owner.Id} {d.Label}" : $"to missing pin {c.DestPinId}");
+                var links = pin.IsInOut ? from.Concat(to) : pin.IsInput ? from : to;
                 var linked = string.Join(", ", links);
-                pins.Add($"{(pin.IsInput ? "in" : "out")} {pin.Label} (pin {pin.Id}){modifiers}{(linked.Length > 0 ? ": " + linked : pin.IsInput ? ": open" : "")}");
+                var side = pin.IsInOut ? "inout" : pin.IsInput ? "in" : "out";
+                pins.Add($"{side} {pin.Label} (pin {pin.Id}){modifiers}{(linked.Length > 0 ? ": " + linked : pin.IsInput ? ": open" : "")}");
             }
             result.Add(new CfcElementInfo(e.Id, e.Kind.ToString().ToLowerInvariant(), e.Order, e.Text, e.Kind == CfcElementKind.Box && e.Instance.Length > 0 ? e.Instance : null,
                 e.Bounds?.X, e.Bounds?.Y, pins));
@@ -351,13 +352,41 @@ public static class CfcEditor
 
         // ---- layout ----
 
-        private HashSet<(int, int)> Occupied()
-            => Doc.Elements.Where(e => e.Bounds is not null).Select(e => (e.Bounds!.Value.X, e.Bounds!.Value.Y)).ToHashSet();
-
-        private (int X, int Y) Free(int x, int y, int dx, int dy)
+        /// <summary>
+        /// The area an element takes: a box (composer, selector) its rectangle from the stored position, a comment its
+        /// stored size, any other element its position only. Inputs and outputs are stored at the point where they
+        /// touch the box (the corpus: 694 of 700 inputs share the box's x), so a point on a box's edge is free.
+        /// </summary>
+        private static (int X, int Y, int Width, int Height)? Area(CfcElement e)
         {
-            var occupied = Occupied();
-            for (var i = 0; i < 10_000 && occupied.Contains((x, y)); i++)
+            if (e.Bounds is not { } b)
+                return null;
+            if (e.Kind is CfcElementKind.Box or CfcElementKind.Composer or CfcElementKind.Selector)
+                return (b.X, b.Y, Width(e), Height(e));
+            return (b.X, b.Y, Math.Max(0, b.Width), Math.Max(0, b.Height));
+        }
+
+        /// <summary>Whether a new element at <paramref name="x"/>, <paramref name="y"/> (with a size for a box) overlaps an existing one.</summary>
+        private static bool Taken(List<(int X, int Y, int Width, int Height)> areas, int x, int y, int width, int height)
+        {
+            foreach (var a in areas)
+            {
+                if (a.X == x && a.Y == y)
+                    return true;
+                // A point inside a rectangle (its edges are where pins and their inputs and outputs sit).
+                if (width == 0 && a.Width > 0 && x > a.X && x < a.X + a.Width && y >= a.Y && y < a.Y + Math.Max(1, a.Height))
+                    return true;
+                // A rectangle that meets another rectangle or holds a point.
+                if (width > 0 && x <= a.X + a.Width && a.X <= x + width && y <= a.Y + Math.Max(0, a.Height) && a.Y <= y + height)
+                    return true;
+            }
+            return false;
+        }
+
+        private (int X, int Y) Free(int x, int y, int dx, int dy, int width = 0, int height = 0)
+        {
+            var areas = Doc.Elements.Select(Area).OfType<(int, int, int, int)>().ToList();
+            for (var i = 0; i < 10_000 && Taken(areas, x, y, width, height); i++)
             {
                 x += dx;
                 y += dy;
@@ -367,17 +396,22 @@ public static class CfcEditor
 
         private static int Height(CfcElement e)
         {
-            if (e.Kind == CfcElementKind.Box)
+            if (e.Kind is CfcElementKind.Box or CfcElementKind.Composer or CfcElementKind.Selector)
                 return PinRowOffset + Math.Max(1, Math.Max(e.Inputs.Count, e.Outputs.Count)) + 1;
             return e.Bounds is { Height: > 0 } b ? b.Height : 1;
         }
 
-        private static int Width(CfcElement box)
+        private static int BoxHeight(int inputs, int outputs) => PinRowOffset + Math.Max(1, Math.Max(inputs, outputs)) + 1;
+
+        private static int BoxWidth(string type, string instance, IReadOnlyList<string> inputs, IReadOnlyList<string> outputs)
         {
-            var maxIn = box.Inputs.Select(p => p.Name.Length).DefaultIfEmpty(0).Max();
-            var maxOut = box.Outputs.Select(p => p.Name.Length).DefaultIfEmpty(0).Max();
-            return Math.Max(12, Math.Max(4 + maxIn + maxOut, 4 + Math.Max(box.Text.Length, box.Instance.Length)));
+            var maxIn = inputs.Select(p => p.Length).DefaultIfEmpty(0).Max();
+            var maxOut = outputs.Select(p => p.Length).DefaultIfEmpty(0).Max();
+            return Math.Max(12, Math.Max(4 + maxIn + maxOut, 4 + Math.Max(type.Length, instance.Length)));
         }
+
+        private static int Width(CfcElement box)
+            => BoxWidth(box.Text, box.Instance, box.Inputs.Select(p => p.Name).ToList(), box.Outputs.Select(p => p.Name).ToList());
 
         /// <summary>The first free row below every element.</summary>
         private int BelowAll()
@@ -419,7 +453,7 @@ public static class CfcEditor
 
         private void AddConnection(CfcPin source, CfcPin dest)
         {
-            if (source.IsInput)
+            if (!source.IsSource)
                 throw Error($"the source {source.Label} of {source.Owner.Describe()} ({source.Owner.Id}) is an input pin.");
             if (!dest.IsInput)
                 throw Error($"the destination {dest.Label} of {dest.Owner.Describe()} ({dest.Owner.Id}) is an output pin.");
@@ -539,7 +573,9 @@ public static class CfcEditor
                 inputs.Insert(0, "EN");
                 outputs.Insert(0, "ENO");
             }
-            var (x, y) = op.X is not null && op.Y is not null ? (op.X.Value, op.Y.Value) : Free(BoxColumn(), BelowAll(), 0, 1);
+            var (x, y) = op.X is not null && op.Y is not null
+                ? (op.X.Value, op.Y.Value)
+                : Free(BoxColumn(), BelowAll(), 0, 1, BoxWidth(boxType, instance, inputs, outputs), BoxHeight(inputs.Count, outputs.Count));
             var box = Doc.NewBox(boxType, instance, inputs, outputs, kindOfCall, op.EnEno == true, modifiable, x, y, Shape);
             Doc.ItemList.Add(box);
             var id = CfcDocument.ParseId(FieldValue(box, "Id"));
@@ -661,8 +697,9 @@ public static class CfcEditor
             // 3.1.4024.78 stores an output element's pin as CFCInputPin. XAE stored a set written there, built, and
             // exported a plain assignment (docs/GRAPHICAL_PROBES.md, section 11): other logic, so it is refused.
             if (TypeOf(pin) != "CFCInputPinWithSetReset")
-                throw Error("set and reset need an output element whose pin is CFCInputPinWithSetReset. This body stores the pin as CFCInputPin " +
-                            "(the 3.1.4024.78 shape), and XAE builds a set or reset written there as a plain assignment. Make the output set or reset in XAE.");
+                throw Error("set and reset need an output element whose pin is CFCInputPinWithSetReset. This pin is CFCInputPin " +
+                            "(the 3.1.4024.78 shape, and the shape the server uses when the body does not show its build), and XAE 3.1.4024.78 " +
+                            "builds a set or reset written there as a plain assignment. Make the output set or reset in XAE.");
         }
 
         // ---- connections ----
@@ -782,6 +819,8 @@ public static class CfcEditor
                     return;
                 case CfcElementKind.Return:
                     throw Error("a return has no text to set.");
+                case CfcElementKind.Composer or CfcElementKind.Selector:
+                    throw Error($"the texts of a {element.Kind.ToString().ToLowerInvariant()} are its structure type and member names; change them in XAE.");
             }
             if (element.TextElement is null)
                 throw Error($"{element.Describe()} ({element.Id}) has no text.");

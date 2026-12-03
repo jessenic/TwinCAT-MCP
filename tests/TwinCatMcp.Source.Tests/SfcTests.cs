@@ -737,3 +737,121 @@ public sealed class SfcEditorTests
         Assert.Throws<ArgumentException>(() => SfcEditor.Apply("<NWL />", [new SfcOperation("sfc_rename_step", Step: "A", NewName: "B")]));
     }
 }
+
+/// <summary>
+/// Whole-body SFC writes: what the chart rules cannot see is still refused or counted (embedded bodies, the order of
+/// elements, moves that are not the one sfc_add_branch makes, a step removed in one place and added in another).
+/// </summary>
+public sealed class SfcWholeBodyWriteTests
+{
+    /// <summary>The fixture with an embedded ST main action on step Run.</summary>
+    private static string WithEmbeddedBody(string build) => BodyEdit.Apply(Sfc.Fixture(build, "sfc-step-transition-jump"), r =>
+    {
+        var run = Sfc.Named(r, "SFCStep", "Run");
+        run.Elements("n").First(n => (string?)n.Attribute("n") == "EmbeddedMainAction")
+            .ReplaceWith(XElement.Parse("""<o n="EmbeddedMainAction" t="EmbeddedBody"><v n="Text">"bOut1 := TRUE;"</v></o>"""));
+    });
+
+    private static List<XElement> RootItems(XElement root)
+        => root.Descendants("o").First(o => (string?)o.Attribute("n") == "Root").Elements("o").First().Elements("l2").First().Elements("o").ToList();
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void A_dropped_embedded_body_is_refused_and_counted(string build)
+    {
+        var stored = WithEmbeddedBody(build);
+        var check = GraphicalWriteGuard.Check(stored, Sfc.Fixture(build, "sfc-step-transition-jump"));
+        Assert.NotNull(check.Refusal);
+        Assert.Contains("EmbeddedMainAction", check.Refusal);
+        Assert.Equal(1, check.RemovalCount);
+        // A changed embedded body is refused too.
+        var changed = BodyEdit.Apply(stored, r => r.Descendants("v").Single(v => v.Value == "\"bOut1 := TRUE;\"").Value = "\"bOut1 := FALSE;\"");
+        Assert.Contains("changes", GraphicalWriteGuard.Check(stored, changed).Refusal);
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void Deleting_a_step_counts_its_embedded_body(string build)
+    {
+        var stored = WithEmbeddedBody(build);
+        var result = SfcEditor.Apply(stored, [new SfcOperation("sfc_delete_step", Step: "Run", ConfirmRemovals: true)]);
+        Assert.Equal(3, result.RemovalCount);
+        Assert.Equal(result.RemovalCount, result.Removals.Count);
+        Assert.Null(GraphicalWriteGuard.Check(stored, result.Body, allowRemoval: result.RemovalCount).Refusal);
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void Swapped_steps_are_refused(string build)
+    {
+        var body = Sfc.Fixture(build, "sfc-all-constructs");
+        var swapped = BodyEdit.Apply(body, r =>
+        {
+            var init = Sfc.Named(r, "SFCStep", "Init");
+            var c = Sfc.Named(r, "SFCStep", "StepC");
+            var initCopy = new XElement(init);
+            var cCopy = new XElement(c);
+            init.ReplaceWith(cCopy);
+            c.ReplaceWith(initCopy);
+        });
+        var check = GraphicalWriteGuard.Check(body, swapped);
+        Assert.NotNull(check.Refusal);
+        Assert.Contains("change their order", check.Refusal);
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void Only_the_move_of_sfc_add_branch_passes(string build)
+    {
+        var body = Sfc.Fixture(build, "sfc-step-transition-jump");
+        var added = SfcEditor.Apply(body, [new SfcOperation("sfc_add_branch", Step: "Run", Kind: "alternative", Branches: ["bD"])]);
+        Assert.Null(GraphicalWriteGuard.Check(body, added.Body).Refusal);
+
+        // The initial step moved into the new branch as well.
+        var two = BodyEdit.Apply(added.Body, r =>
+        {
+            var init = Sfc.Named(r, "SFCStep", "Init");
+            var segment = Sfc.Objects(Sfc.Branch(r, parallel: false), "SFCSegment").First();
+            var first = segment.Descendants("l2").First(l => (string?)l.Attribute("n") == "InnerList");
+            init.Remove();
+            first.AddFirst(init);
+        });
+        Assert.Contains(SfcValidator.UnprovenChanges(GraphicalXml.Parse(body), GraphicalXml.Parse(two)), v => v.Message.Contains("moved from"));
+
+        // The new branch, with the moved transition, placed somewhere else in the sequence.
+        var elsewhere = BodyEdit.Apply(added.Body, r =>
+        {
+            var branch = Sfc.Branch(r, parallel: false);
+            var items = RootItems(r);
+            branch.Remove();
+            items[0].AddAfterSelf(branch);
+        });
+        Assert.Contains(SfcValidator.UnprovenChanges(GraphicalXml.Parse(body), GraphicalXml.Parse(elsewhere)), v => v.Message.Contains("moved from"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void AllowRemoval_confirms_the_removals_of_a_call_and_pins_the_count(string build)
+    {
+        var body = Sfc.Fixture(build, "sfc-step-transition-jump");
+        var delete = new SfcOperation("sfc_delete_step", Step: "Run");
+        Assert.Contains("allowRemoval", Assert.Throws<ArgumentException>(() => SfcEditor.Apply(body, [delete])).Message);
+        Assert.Equal(2, SfcEditor.Apply(body, [delete], allowRemoval: 2).RemovalCount);
+        Assert.Contains("allowRemoval=2", Assert.Throws<ArgumentException>(() => SfcEditor.Apply(body, [delete], allowRemoval: 1)).Message);
+        Assert.Throws<ArgumentException>(() => SfcEditor.Apply(body, [delete with { ConfirmRemovals = true }], allowRemoval: 3));
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void A_step_removed_in_one_place_and_added_in_another_counts_as_a_removal(string build)
+    {
+        var body = Sfc.Fixture(build, "sfc-step-transition-jump");
+        var added = SfcEditor.Apply(body, [new SfcOperation("sfc_add_step_transition", Step: "Run", NewName: "Extra", Condition: "bX")]);
+        var replaced = SfcEditor.Apply(added.Body, [new SfcOperation("sfc_delete_step", Step: "Run", ConfirmRemovals: true)]);
+        // Run goes with the new transition after it; the stored chart still has as many steps and transitions.
+        var check = GraphicalWriteGuard.Check(body, replaced.Body);
+        Assert.Equal(1, check.RemovalCount);
+        Assert.Contains(check.Removals, r => r.Contains("Run"));
+        Assert.Null(GraphicalWriteGuard.Check(body, replaced.Body, allowRemoval: 1).Refusal);
+    }
+}

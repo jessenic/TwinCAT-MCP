@@ -389,10 +389,16 @@ public sealed class CfcEditorTests
             Assert.Equal(feedback, doc.Find(result.NewElementIds[0])!.X.Elements().Any(e => (string?)e.Attribute("n") == "IsFeedbackStart"));
             Assert.Null(GraphicalWriteGuard.Check(Fixture(build), result.Body).Refusal);
         }
-        // With no box and no output in the body: the corpus shape.
+        // With no box and no output in the body: the 3.1.4026.27 fields of the implementation object decide.
         var fresh = Apply(Empty(), new("cfc_add_box", BoxType: "AND"), new("cfc_add_output", Text: "bOut", SourceElementId: "@1"));
-        Assert.DoesNotContain("IsFeedbackStart", fresh.Body);
+        Assert.Contains("IsFeedbackStart", fresh.Body);
         Assert.Contains("t=\"CFCInputPinWithSetReset\"", fresh.Body);
+        // Without them the build is not known: the shapes every build reads (no IsFeedbackStart, a CFCInputPin).
+        var unknown = BodyEdit.Apply(Empty(), root => root.Descendants().Where(e => (string?)e.Attribute("n") is "EditorConfiguration" or "AreElementsSpaceOptimized").Remove());
+        var plain = Apply(unknown, new("cfc_add_box", BoxType: "AND"), new("cfc_add_output", Text: "bOut", SourceElementId: "@1"));
+        Assert.DoesNotContain("IsFeedbackStart", plain.Body);
+        Assert.DoesNotContain("CFCInputPinWithSetReset", plain.Body);
+        Assert.Contains("<o n=\"Input\" t=\"CFCInputPin\">", plain.Body);
     }
 
     /// <summary>

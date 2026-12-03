@@ -27,9 +27,11 @@ internal sealed record SfcFinding(XElement Owner, string Rule, GraphicalRuleActi
 ///
 /// A structural change must also be one XAE was shown to store, build and export as written (the reaction table and
 /// the per-operation tests, docs/GRAPHICAL_PROBES.md section 12): new steps, transitions, jumps, branches and action
-/// associations; removed steps, transitions and action associations; existing elements moved into a new branch.
-/// Anything else (an element that changes its kind, one moved into another existing sequence, a removed branch or
-/// jump, an element type the server does not know) is refused with the reason (<see cref="UnprovenChanges"/>).
+/// associations; removed steps, transitions and action associations; the one element after the anchor moved into a
+/// new branch (sfc_add_branch). Anything else (an element that changes its kind, elements that change their order,
+/// one moved into another sequence, a removed branch or jump, an embedded action or transition body that changes or
+/// goes, an element type the server does not know) is refused with the reason (<see cref="UnprovenChanges"/>).
+/// Removals are counted by Id, so a step deleted in one place and added in another counts as a removal.
 /// </summary>
 public static class SfcValidator
 {
@@ -148,9 +150,32 @@ public static class SfcValidator
             }
             var oldParent = node.Parent.Id;
             var newParent = current.Parent?.Id;
-            if (oldParent != newParent && !(newParent is not null && !old.ContainsKey(newParent) && current.Parent is SfcSegment))
+            if (oldParent != newParent && !MovedIntoNewBranch(node, current, old, now))
                 Refuse(current, "moved", $"{current.Describe()} ({id}) moved from {node.Parent.Describe()} to {current.Parent?.Describe() ?? "nowhere"}. " +
-                                          "Moving an element is proven only into a new branch (sfc_add_branch)." + Advice);
+                                          "Moving an element is proven only as sfc_add_branch does it: the one element after the anchor becomes the first branch of the new branch." + Advice);
+            var bodiesBefore = EmbeddedBodies(node);
+            var bodiesAfter = EmbeddedBodies(current);
+            if (!SameEmbedded(bodiesBefore, bodiesAfter))
+            {
+                var changed = bodiesBefore.Keys.Union(bodiesAfter.Keys)
+                    .Where(k => !bodiesBefore.TryGetValue(k, out var b) || !bodiesAfter.TryGetValue(k, out var a) || b != a).ToList();
+                Refuse(current, "embedded", $"{current.Describe()} ({id}): the embedded {string.Join(", ", changed)} " +
+                                             $"{(changed.All(k => !bodiesAfter.ContainsKey(k)) ? "is removed" : "changes")}. Writing an embedded action or transition body is not proven in XAE." + Advice);
+            }
+        }
+
+        // Order: the elements that stay under the same owner keep their order (a sequence, a step's actions, a branch's branches).
+        foreach (var parent in after.All())
+        {
+            if (parent.Id is not { } parentId || !old.TryGetValue(parentId, out var oldOwner))
+                continue;
+            var kept = Children(parent).Where(c => c.Id is { } cid && old.TryGetValue(cid, out var o) && o.Parent?.Id == parentId).Select(c => c.Id!).ToList();
+            var keptSet = kept.ToHashSet(StringComparer.Ordinal);
+            var previous = Children(oldOwner).Where(c => c.Id is { } cid && keptSet.Contains(cid)).Select(c => c.Id!).ToList();
+            if (!kept.SequenceEqual(previous, StringComparer.Ordinal))
+                Refuse(parent, "order", $"the elements of {parent.Describe()} ({parentId}) change their order " +
+                                        $"({string.Join(", ", previous.Select(i => old[i].Describe()))} -> {string.Join(", ", kept.Select(i => now[i].Describe()))}). " +
+                                        "Reordering elements is not proven in XAE, and it changes the sequence." + Advice);
         }
         foreach (var (id, node) in now)
         {
@@ -161,6 +186,58 @@ public static class SfcValidator
         }
         return found;
     }
+
+    /// <summary>
+    /// The move sfc_add_branch makes: the element is the only element of the first branch of a new branch, and that
+    /// branch stands where the element stood: in the same sequence, between the same elements (elements added or
+    /// removed around it by the same edit are skipped).
+    /// </summary>
+    private static bool MovedIntoNewBranch(SfcNode before, SfcNode after, Dictionary<string, SfcNode> old, Dictionary<string, SfcNode> now)
+    {
+        if (after.Parent is not SfcSegment { Id: { } segmentId } segment || old.ContainsKey(segmentId) ||
+            segment.Parent is not SfcBranch { Id: { } branchId } branch || old.ContainsKey(branchId))
+            return false;
+        if (branch.Segments.Count == 0 || branch.Segments[0] != segment || segment.Elements.Count != 1)
+            return false;
+        if (branch.Segment?.Id is not { } holder || holder != before.Parent?.Id)
+            return false;
+        // The neighbours that exist in both bodies, on each side.
+        static string? Neighbour(IReadOnlyList<SfcNode> items, int index, int step, Dictionary<string, SfcNode> other)
+        {
+            for (var i = index + step; i >= 0 && i < items.Count; i += step)
+            {
+                if (items[i].Id is { } id && other.ContainsKey(id))
+                    return id;
+            }
+            return null;
+        }
+        var oldItems = before.Segment!.Elements;
+        var newItems = branch.Segment!.Elements;
+        return Neighbour(oldItems, before.Index, -1, now) == Neighbour(newItems, branch.Index, -1, old) &&
+               Neighbour(oldItems, before.Index, 1, now) == Neighbour(newItems, branch.Index, 1, old);
+    }
+
+    private static IReadOnlyList<SfcNode> Children(SfcNode node) => node switch
+    {
+        SfcSegment s => s.Elements,
+        SfcStep step => step.Actions,
+        _ => node.Segments,
+    };
+
+    /// <summary>The embedded bodies of a step or transition (field name to stored XML); empty for other elements.</summary>
+    private static Dictionary<string, string> EmbeddedBodies(SfcNode node)
+    {
+        var embedded = node switch
+        {
+            SfcStep s => s.Embedded,
+            SfcTransition t => t.Embedded,
+            _ => [],
+        };
+        return embedded.ToDictionary(e => e.Field, e => e.Element.ToString(SaveOptions.DisableFormatting), StringComparer.Ordinal);
+    }
+
+    private static bool SameEmbedded(Dictionary<string, string> a, Dictionary<string, string> b)
+        => a.Count == b.Count && a.All(kv => b.TryGetValue(kv.Key, out var v) && v == kv.Value);
 
     /// <summary>Repairs every TypeList fault of a body (missing, unused or wrong-GUID types); one line per change.</summary>
     internal static List<string> RepairTypeList(XElement root)
@@ -487,25 +564,30 @@ public static class SfcValidator
             return GraphicalRemovalReport.From(0, [], [], allowRemoval);
         var before = Measure(oldData);
         var after = Measure(newData);
+        var afterIds = after.Values.SelectMany(l => l).Where(e => e.Id is not null).Select(e => e.Id!).ToHashSet(StringComparer.Ordinal);
         var items = new List<string>();
         var count = 0;
-        foreach (var (kind, names) in before)
+        foreach (var (kind, entries) in before)
         {
+            // By Id: an element whose Id is gone is removed, also when another element of its kind was added.
+            // Elements without an Id are compared by name.
+            var lost = entries.Where(e => e.Id is not null && !afterIds.Contains(e.Id)).Select(e => e.Name).ToList();
             var now = after.TryGetValue(kind, out var a) ? a : [];
-            var drop = names.Count - now.Count;
-            if (drop <= 0)
+            lost.AddRange(GraphicalRemovalReport.Lost(entries.Where(e => e.Id is null).Select(e => e.Name), now.Where(e => e.Id is null).Select(e => e.Name)));
+            if (lost.Count == 0)
                 continue;
-            count += drop;
-            items.Add($"{names.Count} -> {now.Count} {kind} (no longer there: {GraphicalRemovalReport.Names(GraphicalRemovalReport.Lost(names, now))})");
+            count += lost.Count;
+            items.Add($"{lost.Count} {kind} no longer there: {GraphicalRemovalReport.Names(lost)}");
         }
         return GraphicalRemovalReport.From(count, items, [], allowRemoval);
     }
 
-    private static Dictionary<string, List<string>> Measure(XElement data)
+    /// <summary>The elements and embedded bodies by kind; an embedded body has the Id of its element and its field.</summary>
+    private static Dictionary<string, List<(string? Id, string Name)>> Measure(XElement data)
     {
-        var result = new Dictionary<string, List<string>>(StringComparer.Ordinal)
+        var result = new Dictionary<string, List<(string? Id, string Name)>>(StringComparer.Ordinal)
         {
-            ["steps"] = [], ["transitions"] = [], ["jumps"] = [], ["branches"] = [], ["action associations"] = [],
+            ["steps"] = [], ["transitions"] = [], ["jumps"] = [], ["branches"] = [], ["action associations"] = [], ["embedded bodies"] = [],
         };
         if (SfcDocument.ReadMain(data) is not { } main)
             return result;
@@ -513,12 +595,14 @@ public static class SfcValidator
         {
             switch (node)
             {
-                case SfcStep s: result["steps"].Add(s.Name); break;
-                case SfcTransition t: result["transitions"].Add(t.Condition); break;
-                case SfcJump j: result["jumps"].Add("to " + j.Target); break;
-                case SfcBranch b: result["branches"].Add(b.Parallel ? "parallel" : "alternative"); break;
-                case SfcActionAssociation a: result["action associations"].Add($"{a.Action} on {a.Parent?.Name}"); break;
+                case SfcStep s: result["steps"].Add((s.Id, s.Name)); break;
+                case SfcTransition t: result["transitions"].Add((t.Id, t.Condition)); break;
+                case SfcJump j: result["jumps"].Add((j.Id, "to " + j.Target)); break;
+                case SfcBranch b: result["branches"].Add((b.Id, b.Parallel ? "parallel" : "alternative")); break;
+                case SfcActionAssociation a: result["action associations"].Add((a.Id, $"{a.Action} on {a.Parent?.Name}")); break;
             }
+            foreach (var field in EmbeddedBodies(node).Keys)
+                result["embedded bodies"].Add((node.Id is null ? null : node.Id + "/" + field, $"{field} of {node.Describe()}"));
         }
         return result;
     }

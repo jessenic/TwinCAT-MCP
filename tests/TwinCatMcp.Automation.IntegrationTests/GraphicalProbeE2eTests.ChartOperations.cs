@@ -77,10 +77,10 @@ public sealed partial class GraphicalProbeE2eTests
         return await PlcChartElementTools.EditCfcElements(c.Session, c.Safety, c.Index, c.Path, ops, allowRemoval: allowRemoval);
     }
 
-    private static async Task<string> SfcTool(ChartContext c, SfcOperation[] ops)
+    private static async Task<string> SfcTool(ChartContext c, SfcOperation[] ops, int? allowRemoval = null)
     {
         c.Index.Invalidate();
-        return await PlcChartElementTools.EditSfcChart(c.Session, c.Safety, c.Index, c.Path, ops);
+        return await PlcChartElementTools.EditSfcChart(c.Session, c.Safety, c.Index, c.Path, ops, allowRemoval: allowRemoval);
     }
 
     private IEnumerable<ChartCase> CfcCases() =>
@@ -172,6 +172,8 @@ public sealed partial class GraphicalProbeE2eTests
         }, Logic(["altDiv", "T:bC", "J:Init<-T:bC"])),
         new("sfc_delete_step", async c => await SfcTool(c, [Sfc("sfc_delete_step") with { Step = "Run", ConfirmRemovals = true }]),
             Logic(["S:Init*", "T:bA"], ["S:Run", "T:bB"])),
+        new("sfc_delete_step with allowRemoval", async c => await SfcTool(c, [Sfc("sfc_delete_step") with { Step = "Run" }], allowRemoval: 2),
+            Logic(["S:Init*", "T:bA"], ["S:Run", "T:bB"])),
         new("sfc_set_action_association N", async c => await SfcTool(c, [Sfc("sfc_set_action_association") with { Step = "Init", Action = "ActRun" }]),
             Logic(["A:N  ActRun"])),
         new("sfc_set_action_association L with time", async c => await SfcTool(c, [Sfc("sfc_set_action_association") with { Step = "Init", Action = "ActRun", Qualifier = "L", Time = "T#2S" }]),
@@ -187,6 +189,110 @@ public sealed partial class GraphicalProbeE2eTests
             restoreDeclaration: CfcElementDeclaration(second: false));
     }
 
+    private const string ComposerDeclaration =
+        "PROGRAM PRG_ElemStruct\r\nVAR\r\n\tbA : BOOL;\r\n\tbX : BOOL;\r\n\tnB : INT;\r\n\tnY : INT;\r\n\tnOther : INT;\r\n\tstIn : ST_Pair;\r\n\tstOut : ST_Pair;\r\nEND_VAR\r\n";
+
+    /// <summary>stOut := ST_Pair(a := bA, b := nB); bX := stIn.a; nY := stIn.b (a composer and a selector, as probe 9 stored them).</summary>
+    private static string ComposerBase()
+    {
+        var b = new CfcBuilder(CfcBuilder.LegacyBuild);
+        var a = b.Input("bA", 0, 0);
+        var n = b.Input("nB", 0, 40);
+        var composer = b.Composer(["a", "b"], ["a", "b", "ST_Pair"], 100, 0);
+        var stOut = b.Output("stOut", 250, 0);
+        var stIn = b.Input("stIn", 0, 120);
+        var selector = b.Selector(["a", "b"], ["ST_Pair", "a", "b"], 100, 120);
+        var x = b.Output("bX", 250, 120);
+        var y = b.Output("nY", 250, 160);
+        return CfcBuilder.Body(Fixture("cfc-elements.xml"),
+        [
+            a, n, composer, stOut, stIn, selector, x, y,
+            b.Connection(a.Out(), composer.In(0)), b.Connection(n.Out(), composer.In(1)), b.Connection(composer.Out(), stOut.In()),
+            b.Connection(stIn.Out(), selector.In()), b.Connection(selector.Out(0), x.In()), b.Connection(selector.Out(1), y.In()),
+        ]);
+    }
+
+    /// <summary>The operations on composers and selectors, and new outputs on a body that has no output element left.</summary>
+    private IEnumerable<ChartCase> ComposerCases() =>
+    [
+        new("cfc_clean keeps composer and selector connections", async c => await CfcTool(c, [Cfc("cfc_clean") with { Confirm = true }]), SameLogic),
+        // An output with nothing at its input does not build, so the output goes with the composer or selector.
+        new("cfc_delete_element composer", async c =>
+        {
+            var body = await c.Body();
+            return await CfcTool(c,
+            [
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "composer", "ST_Pair") },
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "stOut") },
+            ], allowRemoval: 5);
+        }, Logic(["stIn"], ["bA", "nB", "stOut"])),
+        new("cfc_delete_element selector", async c =>
+        {
+            var body = await c.Body();
+            return await CfcTool(c,
+            [
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "selector", "ST_Pair") },
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "bX") },
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "nY") },
+            ], allowRemoval: 6);
+        }, Logic(["bA"], ["stIn", "bX", "nY"])),
+        new("cfc_disconnect and cfc_add_input on a composer member", async c =>
+        {
+            var composer = CfcId(await c.Body(), "composer", "ST_Pair");
+            return await CfcTool(c,
+            [
+                Cfc("cfc_disconnect") with { DestElementId = composer, DestPin = "b" },
+                Cfc("cfc_add_input") with { Text = "nOther", DestElementId = composer, DestPin = "b" },
+            ]);
+        }, Logic(["nOther"], ["nB"])),
+        new("cfc_set_execution_order byDataFlow after the selector", async c =>
+        {
+            var body = await c.Body();
+            var running = CfcEditor.ListElements(body).Count(e => e.Order > 0);
+            return await CfcTool(c,
+            [
+                Cfc("cfc_set_execution_order") with { ElementId = CfcId(body, "selector", "ST_Pair"), Order = running },
+                Cfc("cfc_set_execution_order") with { ByDataFlow = true },
+            ]);
+        }, SameLogic),
+        new("cfc_add_output on a body without outputs", async c =>
+        {
+            var body = await c.Body();
+            return await CfcTool(c,
+            [
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "stOut") },
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "bX") },
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "nY") },
+                Cfc("cfc_add_output") with { Text = "bX", SourceElementId = CfcId(body, "selector", "ST_Pair"), SourcePin = "a" },
+            ], allowRemoval: 4);
+        }, Logic(["out bX"], ["out nY", "out stOut"])),
+        new("cfc_add_output set on a body without outputs", async c =>
+        {
+            var body = await c.Body();
+            return await CfcTool(c,
+            [
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "stOut") },
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "bX") },
+                Cfc("cfc_delete_element") with { ElementId = CfcId(body, "output", "nY") },
+                Cfc("cfc_add_output") with { Text = "bX", SourceElementId = CfcId(body, "selector", "ST_Pair"), SourcePin = "a", SetReset = "set" },
+            ], allowRemoval: 4);
+        }, Logic(["out bX", "set"], ["out nY", "out stOut"]),
+            // A 4024 body shows no build: the output pin is CFCInputPin, where XAE builds a set as a plain assignment.
+            Refused: CfcBuilder.LegacyBuild ? "CFCInputPinWithSetReset" : null),
+    ];
+
+    [XaeScratchE2eFact]
+    public async Task Cfc_composer_operations_write_build_and_export()
+    {
+        await ChartOperationsAsync("cfc-composer-operations", "PRG_ElemStruct", "CFC", ComposerDeclaration, ComposerBase(), [], ComposerCases(), CfcLogic,
+            restoreDeclaration: null, setup: async (session, ct) =>
+            {
+                var dut = await session.CreatePlcObjectAsync(Root, "ST_Pair", "Struct", new PlcObjectCreateOptions(), "e2e", ct);
+                Assert.True(dut.Succeeded, dut.Error);
+                Assert.True((await session.WritePlcObjectCodeAsync(Root + "^ST_Pair", false, PairType, false, "e2e", ct)).Succeeded);
+            });
+    }
+
     [XaeScratchE2eFact]
     public async Task Sfc_operations_write_build_and_export()
     {
@@ -196,13 +302,15 @@ public sealed partial class GraphicalProbeE2eTests
     }
 
     private async Task ChartOperationsAsync(string probe, string pou, string language, string declaration, string baseBody, string[] actions,
-        IEnumerable<ChartCase> cases, Func<string, string, string> logicOf, string? restoreDeclaration)
+        IEnumerable<ChartCase> cases, Func<string, string, string> logicOf, string? restoreDeclaration, Func<XaeShellSession, CancellationToken, Task>? setup = null)
     {
         var failures = new List<string>();
         var completed = false;
         await RunProbeAsync(probe, async (session, ct) =>
         {
             var path = Root + "^" + pou;
+            if (setup is not null)
+                await setup(session, ct);
             var created = await session.CreatePlcObjectAsync(Root, pou, "Pou", new PlcObjectCreateOptions(PouType: "Program", Language: language), "e2e", ct);
             Assert.True(created.Succeeded, created.Error);
             Assert.True((await session.WritePlcObjectCodeAsync(path, false, declaration, false, "e2e", ct)).Succeeded);

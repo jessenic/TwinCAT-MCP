@@ -96,6 +96,7 @@ public static class PlcChartElementTools
         "transitions, the transition after the step becomes the first branch; kind parallel: after a transition, branches = the names of the new steps, the step after it becomes the first branch); " +
         "sfc_add_jump (step or elementId of the last transition of a sequence + target); sfc_set_action_association (step + action + qualifier N, R, S, L, D, P, SD, DS, SL, P0, P1 " +
         "+ time for the timed ones; remove=true with confirmRemovals=true removes it); sfc_set_initial_step (step). " +
+        "Removals are confirmed per operation (confirmRemovals=true) or for the whole call with allowRemoval = RemovalCount from a dry run, as in the other edit tools. " +
         "References lists places in the POU's code that name a renamed or deleted step (Step.x, Step.t); they are not changed. ";
 
     [McpServerTool, Description("Changes an SFC chart by meaning instead of by XML: rename, add or delete a step with its transition, change a transition condition, " +
@@ -115,6 +116,8 @@ public static class PlcChartElementTools
         [Description("The operations, applied in order (at most 50).")] SfcOperation[] operations,
         [Description("Body.BodyHash from the read. If the body changed since, nothing is written and the result is Conflict=true. Recommended.")] string? expectedBodyHash = null,
         [Description("Run every check and return Notes, Diff and Counts without writing. Default false.")] bool dryRun = false,
+        [Description("The number of removals the edit may make (steps, transitions, jumps, branches, action associations, embedded bodies), as RemovalCount from a dry run. " +
+            "It confirms every removal of the call and pins the count: a different count is refused. Without it, each removing operation needs confirmRemovals=true.")] int? allowRemoval = null,
         [Description("If the read-back differs from what was written, write the body from before back. Default false.")] bool restoreOnMismatch = false,
         CancellationToken cancellationToken = default)
     {
@@ -128,13 +131,13 @@ public static class PlcChartElementTools
         SfcEditResult? edit = null;
         var result = await session.WritePlcObjectCodeAsync(treePath, implementation: true, body =>
         {
-            edit = ApplySfc(treePath, body, ops, code);
+            edit = ApplySfc(treePath, body, ops, code, allowRemoval);
             return edit.Body;
-        }, new PlcCodeWriteOptions(dryRun)
+        }, new PlcCodeWriteOptions(dryRun, AllowRemoval: allowRemoval)
         {
             ExpectedHash = expectedBodyHash,
             RestoreOnMismatch = restoreOnMismatch,
-            // Removals were confirmed in the operations (confirmRemovals); the editor refuses unconfirmed ones itself.
+            // Removals were confirmed in the operations (confirmRemovals) or by allowRemoval; the editor refuses unconfirmed ones itself.
             ConfirmedRemovals = () => edit?.RemovalCount is > 0 ? edit.RemovalCount : null,
         }, decision.Reason, cancellationToken);
         AutomationTools.AuditOutcome(safety, "EditSfcChart", treePath, dryRun, result);
@@ -160,11 +163,11 @@ public static class PlcChartElementTools
         return CfcEditor.Apply(body, ops, symbols, declaration);
     }
 
-    internal static SfcEditResult ApplySfc(string treePath, string body, IReadOnlyList<SfcOperation> ops, SfcCodeContext? code)
+    internal static SfcEditResult ApplySfc(string treePath, string body, IReadOnlyList<SfcOperation> ops, SfcCodeContext? code, int? allowRemoval = null)
     {
         if (GraphicalBody.RootTagOf(body) != "SFC")
             throw new ArgumentException($"'{treePath}' has no SFC body (it is {XaeShellSession.GraphicalLanguage(body) ?? "ST"}); SFC operations work on SFC only.");
-        return SfcEditor.Apply(body, ops, code);
+        return SfcEditor.Apply(body, ops, code, allowRemoval);
     }
 
     /// <summary>The declarations joined for the CFC instance check; null when none could be read.</summary>
@@ -176,27 +179,20 @@ public static class PlcChartElementTools
 
     /// <summary>
     /// The code of the POU that owns the chart (from the project index on disk), for the step references a rename or
-    /// delete reports; null when the index does not have it.
+    /// delete reports; null when the index does not have it or cannot tell which object it is.
     /// </summary>
     internal static SfcCodeContext? SfcCode(PlcProjectIndex? index, string treePath)
     {
         if (index is null)
             return null;
-        var segments = treePath.Split('^');
-        // The chart's own object, or for an action the POU above it.
-        foreach (var name in segments.Reverse().Take(2))
+        try
         {
-            try
-            {
-                if (SfcCodeContext.FromIndex(index, name) is { } code)
-                    return code;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Xml.XmlException)
-            {
-                return null;
-            }
+            return SfcCodeContext.FromTreePath(index, treePath);
         }
-        return null;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Xml.XmlException)
+        {
+            return null;
+        }
     }
 
     private static string Serialize<T>(T value) => PlcToolJson.Serialize(value);

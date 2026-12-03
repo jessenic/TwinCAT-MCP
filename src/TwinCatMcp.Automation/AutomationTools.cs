@@ -378,8 +378,9 @@ public static class AutomationTools
         "Write status by language: FBD and LD are checked as above. CFC is checked for Ids, pins, connections, box, composer and selector texts and removals " +
         "(what XAE accepts unchanged is a warning; the execution order is the position in the element list). SFC is checked as a chart (one initial step, " +
         "steps and transitions alternate, jumps name existing steps, action qualifiers and times); a write may add steps, transitions, jumps, branches and " +
-        "action associations, remove steps, transitions and action associations (with allowRemoval), and move elements into a new branch. Other structural " +
-        "changes (a removed branch or jump, an element moved into an existing sequence) are refused: make them in XAE. EditCfcElements and EditSfcChart do these edits by Id. " +
+        "action associations, remove steps, transitions and action associations (with allowRemoval; counted by Id), and move the element after a step or " +
+        "transition into a new branch there (as edit_sfc_chart sfc_add_branch does). Other structural changes (a removed branch or jump, elements that change " +
+        "their order, an element moved into another sequence, an embedded action or transition body that changes or goes) are refused: make them in XAE. EditCfcElements and EditSfcChart do these edits by Id. " +
         "If the object's file cannot be determined, a graphical write is refused (the other members of the POU could not be protected). " +
         "The write changes the IDE's project only: run SaveProject to put it on disk. " +
         "PLCopen XML (ImportPlcObject) is the route for new objects and for moving objects between projects, not for editing an existing diagram: " +
@@ -393,7 +394,7 @@ public static class AutomationTools
         [Description("If true, run all checks and return Changed, the hashes, Diff and Counts (and PreviousText for ST below 4,000 characters; never the graphical XML) without writing to the project. Default false.")] bool dryRun = false,
         [Description("Absolute local path of a .st, .txt or .xml file holding the new implementation (ST or graphical XML), instead of newImplementationText. Strict UTF-8 (or UTF-16 with BOM): an ANSI/Windows-1252 file is refused, because its non-ASCII characters would be damaged. No network (\\\\server\\share) or \\\\?\\ paths. The file is only read; the previous body is then returned as a file too (PreviousTextFile).")] string? newImplementationTextFile = null,
         [Description("No longer has an effect: a box with fewer InputFlags entries than inputs is always refused, because the POU then drops out of the compile and the export. Kept so existing calls still work.")] bool allowInputFlagMismatch = false,
-        [Description("FBD/LD/CFC: the number of removals the write may make (networks, boxes, operands, box inputs; CFC elements and connections). Run with dryRun=true first: RemovalCount and Removals say what would go. Omit when nothing is to be removed.")] int? allowRemoval = null,
+        [Description("The number of removals the write may make (FBD/LD: networks, boxes, operands, box inputs; CFC: elements and connections; SFC: steps, transitions, jumps, branches, action associations, embedded bodies). Run with dryRun=true first: RemovalCount and Removals say what would go. Omit when nothing is to be removed.")] int? allowRemoval = null,
         [Description("Graphical body: Body.BodyHash from the read. If the body changed since, nothing is written and the result is Conflict=true. Recommended.")] string? expectedBodyHash = null,
         [Description("ST body: ImplementationHash from the read (the same check as expectedBodyHash).")] string? expectedTextHash = null,
         [Description("If the read-back differs from what was written, write the text from before back. Default false: both diffs and the backup are reported.")] bool restoreOnMismatch = false,
@@ -574,7 +575,7 @@ public static class AutomationTools
         [Description("SFC only: the operations of edit_sfc_chart (sfc_add_step_transition, sfc_rename_step, sfc_add_branch, ...), applied in order to the current chart.")] TwinCatMcp.Source.SfcOperation[]? sfcOperations = null,
         [Description("DeclarationHash from the read. A different current hash is a conflict and nothing is written.")] string? expectedDeclarationHash = null,
         [Description("ImplementationHash (Body.BodyHash for a graphical body) from the read. A different current hash is a conflict and nothing is written.")] string? expectedImplementationHash = null,
-        [Description("FBD/LD/CFC: the number of removals the implementation may make, as RemovalCount from a dry run.")] int? allowRemoval = null,
+        [Description("FBD/LD/CFC/SFC: the number of removals the implementation may make, as RemovalCount from a dry run. For sfcOperations it also confirms their removals (instead of confirmRemovals).")] int? allowRemoval = null,
         [Description("none (default), check (CheckAllObjects before and after; does not save) or build (after the writes; saves the project first).")] string? verify = null,
         [Description("Write both parts back when a write fails or the verification finds new errors of the object. Default true.")] bool rollbackOnError = true,
         [Description("Save the project at the end (save_project) and report it in Save. Default false.")] bool save = false,
@@ -642,7 +643,7 @@ public static class AutomationTools
                 }
                 : sfcOps is not null ? current =>
                 {
-                    sfcEdit = PlcChartElementTools.ApplySfc(treePath, current, sfcOps, sfcCode);
+                    sfcEdit = PlcChartElementTools.ApplySfc(treePath, current, sfcOps, sfcCode, allowRemoval);
                     return sfcEdit.Body;
                 }
                 : null,
@@ -653,7 +654,7 @@ public static class AutomationTools
             ExpectedDeclarationHash = expectedDeclarationHash,
             ExpectedImplementationHash = expectedImplementationHash,
             AllowRemoval = allowRemoval,
-            // SFC operations confirm their removals themselves (confirmRemovals).
+            // SFC operations confirm their removals themselves (confirmRemovals), or allowRemoval does.
             ConfirmedRemovals = sfcOps is null ? null : () => sfcEdit?.RemovalCount is > 0 ? sfcEdit.RemovalCount : null,
             Verify = mode,
             RollbackOnError = rollbackOnError,

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using TwinCatMcp.Source.Models;
 
 namespace TwinCatMcp.Source;
 
@@ -34,7 +35,7 @@ public sealed record SfcOperation(
     string? Time = null,
     [property: Description("sfc_set_action_association: true removes the association (needs confirmRemovals).")]
     bool? Remove = null,
-    [property: Description("sfc_delete_step, sfc_set_action_association with remove: true to remove what the operation lists.")]
+    [property: Description("sfc_delete_step, sfc_set_action_association with remove: true to remove what the operation lists (or give allowRemoval for the whole edit).")]
     bool? ConfirmRemovals = null);
 
 /// <summary>What the SFC editor did.</summary>
@@ -77,14 +78,46 @@ public sealed class SfcCodeContext(IReadOnlyList<(string Where, string Text)> te
         return new SfcCodeContext(texts);
     }
 
-    /// <summary>The code of the POU <paramref name="pouName"/> from the project index; null when the index does not have it.</summary>
-    public static SfcCodeContext? FromIndex(PlcProjectIndex index, string pouName)
+    /// <summary>The code of the POU whose file holds the chart at <paramref name="treePath"/>; null when the index does not have it or cannot tell which object it is.</summary>
+    public static SfcCodeContext? FromTreePath(PlcProjectIndex index, string treePath)
     {
-        var summary = index.FindExact(pouName).FirstOrDefault();
-        if (summary is null)
+        if (ChartOwner(index, treePath) is not { } owner)
             return null;
-        var path = index.ResolvePath(summary);
+        var path = index.ResolvePath(owner);
         return File.Exists(path) ? FromDocument(TcPlcObjectDocument.Load(path)) : null;
+    }
+
+    /// <summary>
+    /// The POU whose file holds the chart at <paramref name="treePath"/>: for "...^Prg^ActRun" the POU Prg when it has a
+    /// member ActRun, otherwise the POU named by the last segment. Several POUs of that name (several PLC projects) are
+    /// told apart by the folders of the tree path; null when that leaves more than one, or none.
+    /// </summary>
+    public static PlcObjectSummary? ChartOwner(PlcProjectIndex index, string treePath)
+    {
+        var segments = treePath.Split('^', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length == 0)
+            return null;
+        var last = segments[^1];
+        if (segments.Length >= 2)
+        {
+            var owners = index.FindExact(segments[^2], PlcObjectKind.Pou)
+                .Where(p => p.Members?.Any(m => string.Equals(m.Name, last, StringComparison.OrdinalIgnoreCase)) == true).ToList();
+            if (owners.Count > 0)
+                return Pick(owners, segments[..^2]);
+        }
+        return Pick(index.FindExact(last, PlcObjectKind.Pou), segments[..^1]);
+
+        static PlcObjectSummary? Pick(IReadOnlyList<PlcObjectSummary> found, string[] folders)
+        {
+            if (found.Count <= 1)
+                return found.FirstOrDefault();
+            // The file's folders that the tree path names; the single best match wins.
+            var scored = found.Select(f => (Object: f, Score: Path.GetDirectoryName(f.RelativePath)!
+                    .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
+                    .Count(d => folders.Contains(d, StringComparer.OrdinalIgnoreCase))))
+                .OrderByDescending(s => s.Score).ToList();
+            return scored[0].Score > scored[1].Score ? scored[0].Object : null;
+        }
     }
 
     /// <summary>Each place that names the step, as "where, line n: text".</summary>
@@ -189,13 +222,16 @@ public static class SfcEditor
 
     /// <summary>Applies the operations in order and returns the new body.</summary>
     /// <param name="code">The POU's code, for the references a rename or delete reports; null skips that report.</param>
-    public static SfcEditResult Apply(string body, IReadOnlyList<SfcOperation> operations, SfcCodeContext? code = null)
+    /// <param name="allowRemoval">The removal count the caller expects (RemovalCount from a dry run), as for the other
+    /// graphical edit tools. When given it confirms the removals of every operation, and the edit is refused unless the
+    /// count is equal. When null, each removing operation needs confirmRemovals=true.</param>
+    public static SfcEditResult Apply(string body, IReadOnlyList<SfcOperation> operations, SfcCodeContext? code = null, int? allowRemoval = null)
     {
         if (GraphicalBody.RootTagOf(body) != "SFC")
             throw new ArgumentException($"The body is not SFC (it is {GraphicalCodeRenderer.LanguageOf(body) ?? "ST"}); SFC operations work on SFC only.");
         var normalized = Normalize(operations);
         var document = SfcDocument.Parse(body);
-        var state = new State(document, code);
+        var state = new State(document, code, allowRemoval is not null);
         for (var i = 0; i < normalized.Count; i++)
         {
             state.Where = $"operations[{i}] ({normalized[i].Operation})";
@@ -211,8 +247,13 @@ public static class SfcEditor
             throw new ArgumentException("The edit would break chart rules that the stored body does not break: " +
                                         string.Join(" | ", check.Refused.Take(10).Select(v => v.Text)) + ". Nothing was changed.");
         var removals = check.Removal.Count;
-        if (removals > 0 && !state.Confirmed)
-            throw new ArgumentException($"The edit removes {removals} item(s) no operation confirmed: {string.Join(" | ", check.Removal.Items)}.");
+        if (allowRemoval is not null && allowRemoval != removals)
+            throw new ArgumentException($"The edit removes {removals} item(s), but allowRemoval={allowRemoval}" +
+                                        (removals > 0 ? $": {string.Join(" | ", check.Removal.Items)}. Pass allowRemoval={removals} if that is what you mean." : ". Leave allowRemoval out.") +
+                                        " Nothing was changed.");
+        if (removals > 0 && allowRemoval is null && !state.Confirmed)
+            throw new ArgumentException($"The edit removes {removals} item(s) no operation confirmed: {string.Join(" | ", check.Removal.Items)}. " +
+                                        $"Pass confirmRemovals=true on the operation, or allowRemoval={removals}.");
         return new SfcEditResult(check.Body, state.Notes, state.References, state.Removals, removals);
     }
 
@@ -246,7 +287,7 @@ public static class SfcEditor
 
     // ---- the operations -----------------------------------------------------------------------------------------
 
-    private sealed class State(SfcDocument document, SfcCodeContext? code)
+    private sealed class State(SfcDocument document, SfcCodeContext? code, bool countGiven)
     {
         public List<string> Notes { get; } = [];
         public List<string> References { get; } = [];
@@ -348,7 +389,7 @@ public static class SfcEditor
         {
             if (code is null)
             {
-                Notes.Add($"No project index: references to {step} (Step.x, Step.t) in the POU's code were not checked.");
+                Notes.Add($"The POU's code was not found in the project index (or its name is not unique there): references to {step} (Step.x, Step.t) were not checked.");
                 return;
             }
             var found = code.FindStepReferences(step);
@@ -403,8 +444,8 @@ public static class SfcEditor
                 .Concat(new[] { SfcAttributeIds.EntryAction, SfcAttributeIds.MainAction, SfcAttributeIds.ExitAction }.Select(g => step.AttributeValue(g) ?? ""))
                 .Where(a => a.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var listed = string.Join("; ", removes) + (referenced.Count > 0 ? $". The step calls the actions {string.Join(", ", referenced)}, which stay in the POU" : "");
-            if (op.ConfirmRemovals != true)
-                throw Error($"deleting {step.Name} removes: {listed}. Pass confirmRemovals=true to delete it.");
+            if (op.ConfirmRemovals != true && !countGiven)
+                throw Error($"deleting {step.Name} removes: {listed}. Pass confirmRemovals=true (or allowRemoval with the count) to delete it.");
 
             SfcDocument.Detach(step.Element);
             SfcDocument.Detach(partner.Element);
@@ -506,8 +547,8 @@ public static class SfcEditor
                 if (existing is null)
                     throw Error($"{step.Describe()} has no association with {action}.");
                 var what = $"action association {existing.QualifierText} {existing.Action} of {step.Describe()}";
-                if (op.ConfirmRemovals != true)
-                    throw Error($"removing it removes the {what}. Pass confirmRemovals=true.");
+                if (op.ConfirmRemovals != true && !countGiven)
+                    throw Error($"removing it removes the {what}. Pass confirmRemovals=true (or allowRemoval with the count).");
                 SfcDocument.Detach(existing.Element);
                 Confirmed = true;
                 Removals.Add(what);

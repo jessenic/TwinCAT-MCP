@@ -13,7 +13,8 @@ namespace TwinCatMcp.Source;
 /// <item>A value at an input pin is traced through its connection to the element that drives it: an input element
 /// gives its text, a function block output <c>inst.Q</c>, an instance-less box with one consumer that runs later is
 /// written inline, any other instance-less box gets a statement <c>_bN := ...</c> and is named by it. A cycle is
-/// printed as <c>(* feedback, previous cycle *)</c>, so the view grows linearly with the body.</item>
+/// printed as <c>(* feedback, previous cycle *)</c>, so the view grows linearly with the body. A composer or selector is
+/// written inline where it is read; when its value is read more than once it gets a statement <c>_bN := ...</c>.</item>
 /// <item>Negation and set/reset of a pin are shown where the value is used; on an output pin with no connection they
 /// are shown on the box's own line.</item>
 /// <item>A box with EnEno has EN as its first input and ENO as its first output (fixtures of 3.1.4024.78 and
@@ -41,6 +42,8 @@ internal sealed class CfcRenderer
         public string? Instance { get; set; }
         public string? Kind { get; set; }
         public bool Inline { get; set; }
+        /// <summary>A composer or selector whose value is read more than once: written once as <c>_bN := ...</c> and named by it.</summary>
+        public bool Temp { get; set; }
         /// <summary>EnEno is set and the first input is EN: the first input and output are EN and ENO.</summary>
         public bool EnEno { get; set; }
         public Pin? En => EnEno ? Inputs.FirstOrDefault() : null;
@@ -138,6 +141,25 @@ internal sealed class CfcRenderer
                 .Select(dest => _inputPins.GetValueOrDefault(dest)?.Owner).ToList();
             box.Inline = !box.EnEno && box.Outputs.Count == 1 && consumers.Count == 1 && consumers[0] is { } consumer &&
                          consumer.Order > box.Order && !IsMark(consumer.Type);
+        }
+
+        // A composer or selector is written inline where it is read. When its value is read more than once (several
+        // consumers) it gets a statement _bN instead, so a chain of them is written once per element and the view grows
+        // linearly. A selector of a plain variable or instance output stays inline: its value is the member read.
+        foreach (var element in _elements.Where(e => e.Type is "CFCComposerElement" or "CFCSelectorElement"))
+        {
+            var consumers = element.Outputs.Sum(p => (_consumers.GetValueOrDefault(p.Id) ?? []).Count(_inputPins.ContainsKey));
+            if (consumers < 2)
+                continue;
+            if (element.Type == "CFCComposerElement")
+            {
+                element.Temp = true;
+                continue;
+            }
+            var input = element.Inputs.FirstOrDefault();
+            var source = input is not null && _connections.TryGetValue(input.Id, out var sourceId) ? _outputPins.GetValueOrDefault(sourceId) : null;
+            element.Temp = source is not null && !(source.Owner.Type == "CFCInputElement" ||
+                                                   source.Owner.Type == "CFCBoxElement" && (source.Owner.Instance is not null || !source.Owner.Inline));
         }
 
         foreach (var marker in _markers)
@@ -300,6 +322,12 @@ internal sealed class CfcRenderer
             case var type when IsMark(type):
                 value = ThroughMark(owner, visiting);
                 break;
+            case "CFCComposerElement" when owner.Temp:
+                value = $"_b{owner.Id}" + (visiting.Contains(owner) ? " (* feedback, previous cycle *)" : "");
+                break;
+            case "CFCSelectorElement" when owner.Temp:
+                value = $"_b{owner.Id}.{N(source)}" + (visiting.Contains(owner) ? " (* feedback, previous cycle *)" : "");
+                break;
             case "CFCComposerElement":
                 if (!visiting.Add(owner))
                 {
@@ -452,6 +480,14 @@ internal sealed class CfcRenderer
             {
                 var label = TextOf(element) is { Length: > 0 } l ? l : "?";
                 _output.AppendLine($"{label}:{Suffix(element)}");
+                break;
+            }
+            case "CFCComposerElement" or "CFCSelectorElement" when element.Temp:
+            {
+                var value = element.Type == "CFCComposerElement"
+                    ? Composed(element, [element])
+                    : element.Inputs.FirstOrDefault() is { } input ? Argument(input, [element]) : Unconnected;
+                _output.AppendLine($"_b{element.Id} := {value};{Suffix(element, element.Type == "CFCComposerElement" ? "composer" : "selector")}");
                 break;
             }
             case "CFCComposerElement" or "CFCSelectorElement":

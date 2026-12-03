@@ -9,6 +9,10 @@ namespace TwinCatMcp.Source;
 public enum CfcElementKind
 {
     Box,
+    /// <summary>A composer: builds a structure from its inputs (texts: the member names, then the type).</summary>
+    Composer,
+    /// <summary>A selector: reads members of the structure at its input (texts: the type, then the member names).</summary>
+    Selector,
     Input,
     Output,
     Comment,
@@ -39,15 +43,19 @@ public sealed class CfcPin
     public bool IsInput { get; }
     /// <summary>0-based position among the element's inputs (or outputs).</summary>
     public int Index { get; }
-    /// <summary>The pin name stored in the box texts; empty for operator pins and for the pin of a non-box element.</summary>
+    /// <summary>The pin name stored in the box texts (for a composer its inputs, for a selector its outputs: the member names); empty for operator pins and other elements.</summary>
     public string Name { get; }
-    public string Type => TypeOf(X) ?? "";
+    public string Type => TypeOf(X) ?? (X.Parent?.Attribute("cet") is { } cet ? cet.Value : "");
+    /// <summary>A VAR_IN_OUT pin (CFCInOutPin): it takes a connection and passes the variable on, so it counts as both sides.</summary>
+    public bool IsInOut => Type == "CFCInOutPin";
+    /// <summary>A connection may start here: an output pin or an in-out pin.</summary>
+    public bool IsSource => !IsInput || IsInOut;
     public bool Negated => FieldValue(X, "Negated") == "true";
     /// <summary>None, Set or Reset; null when the pin has no SetReset field.</summary>
     public string? SetReset => FieldValue(X, "SetReset");
 
-    /// <summary>"Q" or "input 2" for a box pin, "input"/"output" for the pin of another element.</summary>
-    public string Label => Owner.Kind == CfcElementKind.Box
+    /// <summary>"Q" or "input 2" for a pin of a box, composer or selector; "input"/"output" for the pin of another element.</summary>
+    public string Label => Owner.Kind is CfcElementKind.Box or CfcElementKind.Composer or CfcElementKind.Selector
         ? Name.Length > 0 ? Name : $"{(IsInput ? "input" : "output")} {Index + 1}"
         : IsInput ? "input" : "output";
 }
@@ -80,7 +88,7 @@ public sealed class CfcElement
     public (int X, int Y, int Width, int Height)? Bounds { get; }
     public List<CfcPin> Inputs { get; } = [];
     public List<CfcPin> Outputs { get; } = [];
-    /// <summary>The element's text: the variable or literal of an input or output, a jump target, a label, a comment; for a box its type.</summary>
+    /// <summary>The element's text: the variable or literal of an input or output, a jump target, a label, a comment; for a box, composer or selector its type.</summary>
     public string Text { get; internal set; } = "";
     /// <summary>The CFCText that holds <see cref="Text"/> (for a box: the type text).</summary>
     public XElement? TextElement { get; internal set; }
@@ -98,6 +106,8 @@ public sealed class CfcElement
     public string Describe() => Kind switch
     {
         CfcElementKind.Box => $"box {Text}{(Instance.Length > 0 ? " " + Instance : "")}",
+        CfcElementKind.Composer => $"composer {Text}",
+        CfcElementKind.Selector => $"selector {Text}",
         CfcElementKind.Input => $"input {Text}",
         CfcElementKind.Output => $"output {Text}",
         CfcElementKind.Comment => "comment",
@@ -111,6 +121,8 @@ public sealed class CfcElement
     internal static CfcElementKind KindOf(string type) => type switch
     {
         "CFCBoxElement" => CfcElementKind.Box,
+        "CFCComposerElement" => CfcElementKind.Composer,
+        "CFCSelectorElement" => CfcElementKind.Selector,
         "CFCInputElement" => CfcElementKind.Input,
         "CFCOutputElement" => CfcElementKind.Output,
         "CFCCommentElement" or "CFCComment" => CfcElementKind.Comment,
@@ -214,6 +226,7 @@ public sealed class CfcDocument
             var outputs = Items(x, "Outputs");
             var texts = Items(x, "Texts");
             string TextAt(int i) => i < texts.Count ? Unquote(FieldValue(texts[i], "Text")) : "";
+            // An in-out pin (CFCInOutPin) is stored with the inputs; it counts as both sides (IsInOut).
             for (var i = 0; i < inputs.Count; i++)
                 element.Inputs.Add(new CfcPin(inputs[i], element, true, i, TextAt(i)));
             for (var i = 0; i < outputs.Count; i++)
@@ -226,17 +239,45 @@ public sealed class CfcDocument
             return;
         }
 
-        int ins = 0, outs = 0;
-        foreach (var o in x.Elements("o"))
+        if (element.Kind is CfcElementKind.Composer or CfcElementKind.Selector)
         {
-            var type = TypeOf(o) ?? "";
-            if (type is "CFCInputPin" or "CFCInputPinWithSetReset")
-                element.Inputs.Add(new CfcPin(o, element, true, ins++, ""));
-            else if (type == "CFCOutputPin")
-                element.Outputs.Add(new CfcPin(o, element, false, outs++, ""));
+            // A composer keeps its single output as a direct child and its inputs in an Inputs list; a selector keeps
+            // its single input as a direct child and its outputs in an Outputs list (both builds). The texts are the
+            // member names in pin order with the structure type last (composer) or first (selector).
+            var composer = element.Kind == CfcElementKind.Composer;
+            var texts = Items(x, "Texts");
+            var members = composer ? texts.Take(Math.Max(0, texts.Count - 1)).ToList() : texts.Skip(1).ToList();
+            string Member(int i) => i < members.Count ? Unquote(FieldValue(members[i], "Text")) : "";
+            ReadDirectPins(element);
+            var listed = Items(x, composer ? "Inputs" : "Outputs");
+            for (var i = 0; i < listed.Count; i++)
+            {
+                if (composer)
+                    element.Inputs.Add(new CfcPin(listed[i], element, true, element.Inputs.Count, Member(i)));
+                else
+                    element.Outputs.Add(new CfcPin(listed[i], element, false, element.Outputs.Count, Member(i)));
+            }
+            element.TextElement = composer ? texts.LastOrDefault() : texts.FirstOrDefault();
+            element.Text = Unquote(FieldValue(element.TextElement, "Text"));
+            return;
         }
+
+        ReadDirectPins(element);
         element.TextElement = Field(x, "Text") is { Name.LocalName: "o" } text ? text : null;
         element.Text = Unquote(FieldValue(element.TextElement, "Text"));
+    }
+
+    /// <summary>The pins stored as direct children of an element (input, output, jump, return, marks; a composer's output, a selector's input).</summary>
+    private static void ReadDirectPins(CfcElement element)
+    {
+        foreach (var o in element.X.Elements("o"))
+        {
+            var type = TypeOf(o) ?? "";
+            if (type is "CFCInputPin" or "CFCInputPinWithSetReset" or "CFCInOutPin")
+                element.Inputs.Add(new CfcPin(o, element, true, element.Inputs.Count, ""));
+            else if (type == "CFCOutputPin")
+                element.Outputs.Add(new CfcPin(o, element, false, element.Outputs.Count, ""));
+        }
     }
 
     /// <summary>The object items of a box's pin or text list (<c>Inputs/InnerList</c> and the like).</summary>
@@ -252,12 +293,12 @@ public sealed class CfcDocument
     /// <summary>The connections that end at an input pin (normally one).</summary>
     public IEnumerable<CfcConnection> ConnectionsTo(long pinId) => Connections.Where(c => c.DestPinId == pinId);
 
-    /// <summary>The connections that start at an output pin.</summary>
+    /// <summary>The connections that start at an output pin (or an in-out pin).</summary>
     public IEnumerable<CfcConnection> ConnectionsFrom(long pinId) => Connections.Where(c => c.SourcePinId == pinId);
 
-    /// <summary>A connection whose source is not an output pin or whose destination is not an input pin.</summary>
+    /// <summary>A connection whose source is not an output (or in-out) pin or whose destination is not an input pin.</summary>
     public bool Dangles(CfcConnection connection)
-        => !(Pins.TryGetValue(connection.SourcePinId, out var source) && !source.IsInput) ||
+        => !(Pins.TryGetValue(connection.SourcePinId, out var source) && source.IsSource) ||
            !(Pins.TryGetValue(connection.DestPinId, out var dest) && dest.IsInput);
 
     /// <summary>"source 12 (output Q of box TON fbT) -> 20 (input of output bOut)".</summary>
@@ -326,11 +367,13 @@ public sealed class CfcDocument
     // ---- building new parts in XAE's shapes ----------------------------------------------------------------
 
     /// <summary>
-    /// Which variant of the stored shapes this body uses. 3.1.4026.27 stores IsFeedbackStart on boxes; 3.1.4024.78
-    /// gave an output element a CFCInputPin with IsExtensiblePin, 3.1.4026.27 and the local corpus a
-    /// CFCInputPinWithSetReset without it. A body with an existing box or output element is followed; without one, a
-    /// box gets no IsFeedbackStart (a field an older build does not know is the larger risk than a missing one) and an
-    /// output element gets the CFCInputPinWithSetReset form.
+    /// Which variant of the stored shapes this body uses. 3.1.4026.27 stores IsFeedbackStart on boxes and the fields
+    /// EditorConfiguration and AreElementsSpaceOptimized on the implementation object; 3.1.4024.78 stores none of them.
+    /// 3.1.4024.78 gave an output element a CFCInputPin with IsExtensiblePin, 3.1.4026.27 and the local corpus a
+    /// CFCInputPinWithSetReset without it. A body with an existing box or output element is followed. Without one, a
+    /// body with the 3.1.4026.27 fields gets that build's shapes. Any other body gets the shapes every build reads:
+    /// no IsFeedbackStart, and an output pin of type CFCInputPin with IsExtensiblePin (the type box inputs use). On
+    /// such a pin set and reset are refused, as 3.1.4024.78 builds them as a plain assignment.
     /// </summary>
     internal sealed record Shape(bool BoxFeedbackStart, string OutputPinType, bool OutputPinExtensibleField);
 
@@ -339,10 +382,12 @@ public sealed class CfcDocument
         var box = Elements.FirstOrDefault(e => e.Kind == CfcElementKind.Box);
         var output = Elements.FirstOrDefault(e => e.Kind == CfcElementKind.Output && e.Inputs.Count > 0);
         var pin = output?.Inputs[0].X;
+        var newer = Field(Data, "AreElementsSpaceOptimized") is not null || Field(Data, "EditorConfiguration") is not null ||
+                    Elements.Any(e => e.Kind == CfcElementKind.Box && Field(e.X, "IsFeedbackStart") is not null);
         return new Shape(
-            box is not null && Field(box.X, "IsFeedbackStart") is not null,
-            pin is not null ? TypeOf(pin) ?? "CFCInputPinWithSetReset" : "CFCInputPinWithSetReset",
-            pin is not null && Field(pin, "IsExtensiblePin") is not null);
+            box is not null ? Field(box.X, "IsFeedbackStart") is not null : newer,
+            pin is not null ? TypeOf(pin) ?? "CFCInputPinWithSetReset" : newer ? "CFCInputPinWithSetReset" : "CFCInputPin",
+            pin is not null ? Field(pin, "IsExtensiblePin") is not null : !newer);
     }
 
     private static XElement V(string name, string value, string? type = null)

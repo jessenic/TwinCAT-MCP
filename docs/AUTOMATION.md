@@ -187,7 +187,8 @@ step names, steps and transitions alternating, jumps to existing steps after a t
 branch shapes as XAE writes them, no empty transition condition, IEC qualifiers, and the
 fields, Ids and `TypeList` of the archive. As for the other languages, only a violation the
 edit introduces is refused, and a removed step, transition, jump, branch or action
-association counts for the removal guard. A change of attribute values only is listed in
+association counts for the removal guard (by Id), as does an embedded body that goes. A
+change of attribute values only is listed in
 `Warnings`. The environment variable `TWINCATMCP_SFC_WRITE_RULE=attribute-values` switches
 back to the earlier rule, which refuses any structural change.
 
@@ -631,12 +632,14 @@ What is refused, and why (see [GRAPHICAL_PROBES.md](GRAPHICAL_PROBES.md), sectio
   `L, T#2S`.
 - Refused, because the logic would change: an unknown qualifier (XAE builds it as N).
 - Refused, because no test showed that XAE stores and builds it as written: a removed branch
-  or jump, an element that changes its kind, an element moved into another existing
-  sequence. Make these changes in XAE. The server writes new steps, transitions, jumps,
-  branches and action associations, removes steps, transitions and action associations, and
-  moves elements only into a new branch.
-- Refused unless confirmed: removals (`confirmRemovals=true` in the operation; the tool
-  passes the count).
+  or jump, an element that changes its kind, elements that change their order, an element
+  moved into another sequence, an embedded action or transition body that changes or goes.
+  Make these changes in XAE. The server writes new steps, transitions, jumps, branches and
+  action associations, removes steps, transitions and action associations, and moves only
+  the element after the anchor into a new branch there (`sfc_add_branch`).
+- Refused unless confirmed: removals. Confirm them per operation (`confirmRemovals=true`) or
+  for the whole call with `allowRemoval` set to `RemovalCount` from a dry run, as in the
+  other edit tools. Removals are counted by Id; embedded bodies of a deleted step count.
 - Accepted, and reported by the build: an action association that names an action the POU
   does not have. XAE stores it unchanged; the name can also be a variable.
 

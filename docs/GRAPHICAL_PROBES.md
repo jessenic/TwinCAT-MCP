@@ -545,9 +545,11 @@ A PLCopen import with qualifier L and duration T#2S stores `L T#2S`, the same te
 **What the server does.** `SfcValidator` refuses every row that does not build or builds other logic. On top of the
 chart rules, `SfcValidator.UnprovenChanges` takes only the structural changes this table shows XAE stores and
 builds as written: new steps, transitions, jumps, branches and action associations; removed steps, transitions
-and action associations; elements moved into a new branch. A removed branch or jump, an element that changes its
-kind, and an element moved into another existing sequence are refused with the reason, because no probe showed
-them. `GraphicalProbeE2eTests.ChartOperations.cs` runs each `edit_sfc_chart` and `edit_cfc_elements` operation
+and action associations; the one element after the anchor moved into the first branch of a new branch at the same
+place (what `sfc_add_branch` does). A removed branch or jump, an element that changes its kind, elements that change
+their order under the same owner, an element moved anywhere else, and an embedded action or transition body that
+changes or goes are refused with the reason, because no probe showed them. Removals are counted by Id (a step
+removed in one place and added in another counts), and embedded bodies count too. `GraphicalProbeE2eTests.ChartOperations.cs` runs each `edit_sfc_chart` and `edit_cfc_elements` operation
 through the server on both builds: write, build, and an export before and after.
 
 ## 13. FBD and LD element operations
