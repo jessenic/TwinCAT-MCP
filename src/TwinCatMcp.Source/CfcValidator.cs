@@ -11,7 +11,7 @@ namespace TwinCatMcp.Source;
 /// existing pins, at most one connection per input, box texts that line up with the pins, the TypeList, the form of
 /// Bounds. Like <see cref="NwlValidator"/> the check is differential: a body TwinCAT wrote with dangling connections,
 /// a sentinel Id or overlapping elements can still be edited, and only what the edit introduces is refused.
-/// There are no CFC edit operations here; the only repair is the TypeList.
+/// The edit operations are in <see cref="CfcEditor"/>; the only repair here is the TypeList.
 /// </summary>
 public static class CfcValidator
 {

@@ -133,6 +133,22 @@ public sealed class PlcSymbolContext
         }
     }
 
+    /// <summary>
+    /// The pins of a function declared in the project, as a CFC box shows them: the inputs, then the result (named
+    /// after the function) and any VAR_OUTPUT. Null when the project has no function of that name.
+    /// </summary>
+    public PlcFbInterface? Function(string name)
+    {
+        var trimmed = name.Trim();
+        if (Declaration(trimmed) is not { Kind: "FUNCTION" } function)
+            return null;
+        if (function.InOuts.Any())
+            throw new ArgumentException($"Function {trimmed} has VAR_IN_OUT pins ({string.Join(", ", function.InOuts.Select(v => v.Name))}); boxes with in-out pins are not built by the server yet.");
+        var outputs = new List<PlcVariable> { new(trimmed, function.ReturnType ?? "", "RETURN") };
+        outputs.AddRange(function.Outputs);
+        return new PlcFbInterface(trimmed, function.Inputs.ToList(), outputs, true, $"declaration of {trimmed} in the project");
+    }
+
     private PlcVariable? Member(string type, string name, int depth)
     {
         if (depth > 8)

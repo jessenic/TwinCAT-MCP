@@ -83,7 +83,7 @@ public sealed class GraphicalRenderAuditTests
         Assert.Contains("Lbl_End:", kinds);
 
         Assert.Contains("bOut := NOT (bA OR bB);", View("29.xml"));
-        Assert.Contains("EN/ENO", View("30.xml"));
+        Assert.Contains("IF bEnable THEN _b5 := nIn; END_IF;", View("30.xml"));
     }
 
     [Fact]
