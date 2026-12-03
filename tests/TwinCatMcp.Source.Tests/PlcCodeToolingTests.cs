@@ -156,56 +156,6 @@ public sealed class NwlNetworksTests
         Assert.Contains("bQ3 := bIn;", view);
         Assert.DoesNotContain("bQ1", view);
     }
-
-    [Fact]
-    public void Validate_accepts_null_flags_matching_flags_and_operator_boxes_with_only_EN_named()
-    {
-        var ok = Nwl(
-            Network(Assign("bQ1", Box("AND", Operand("bA") + Operand("bB")))),
-            Network(Assign("bQ2", Box("AND", Operand("bA") + Operand("bB"), inputFlags: [0, 1]))),
-            Network(Assign("bQ3", Box("ADD", Operand("bEn") + Operand("n1") + Operand("n2"), inputNames: ["EN"], en: true))),
-            Network(Assign("bQ4", Box("TON", Operand("bA") + Operand("tPt"), inputFlags: [1, 0], inputNames: ["IN", "PT"], instance: "fbLatch", callType: "FunctionBlock"))));
-
-        Assert.Empty(NwlNetworks.Validate(ok));
-        Assert.Empty(NwlNetworks.Validate("<SFC><x /></SFC>"));
-        Assert.Empty(NwlNetworks.Validate("not xml"));
-    }
-
-    [Fact]
-    public void Validate_reports_flags_and_names_that_do_not_line_up_with_the_inputs()
-    {
-        var bad = Nwl(
-            Network(Assign("bQ1", Operand("bA")), "Fine"),
-            Network(Assign("bQ2", Box("AND", Operand("bA") + Operand("bB"), inputFlags: [0, 1, 0], id: "7L")), "Interlock"),
-            Network(Assign("bQ3", Box("TON", Operand("bA"), inputNames: ["IN", "PT"], instance: "fbLatch", callType: "FunctionBlock"))));
-
-        var issues = NwlNetworks.Validate(bad);
-
-        Assert.Equal(2, issues.Count);
-        Assert.Equal(2, issues[0].Network);
-        Assert.Contains("network 2 'Interlock', box AND id 7L: 2 input(s) in InputItems but 3 entries in InputFlags", issues[0].Message);
-        Assert.Equal(3, issues[1].Network);
-        Assert.Contains("box TON (fbLatch)", issues[1].Message);
-        Assert.Contains("1 input(s) in InputItems but 2 name(s)", issues[1].Message);
-    }
-
-    [Fact]
-    public void NewIssues_separates_what_a_write_introduces_from_what_was_there_even_when_networks_shift()
-    {
-        var broken = Network(Assign("bQ2", Box("AND", Operand("bA") + Operand("bB"), inputFlags: [1])), "Old");
-        var previous = Nwl(broken);
-        var alsoBroken = Network(Assign("bQ9", Box("OR", Operand("bA") + Operand("bB") + Operand("bC"), inputFlags: [0, 0], callType: "Or")), "New");
-
-        var (introduced, existing) = NwlNetworks.NewIssues(previous, Nwl(Network(Assign("bQ1", Operand("bA"))), broken, alsoBroken));
-
-        Assert.Single(existing);
-        Assert.Equal(2, existing[0].Network);
-        Assert.Single(introduced);
-        Assert.Contains("box OR", introduced[0].Message);
-
-        Assert.Equal(2, NwlNetworks.NewIssues(null, Nwl(broken, alsoBroken)).Introduced.Count);
-        Assert.Empty(NwlNetworks.NewIssues(previous, previous).Introduced);
-    }
 }
 
 public sealed class NwlNegationRenderingTests

@@ -89,6 +89,10 @@ public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string
 /// <param name="File">The file that stores the object.</param>
 /// <param name="Attempts">Times the text was set (2 when the first read-back showed that it had not landed).</param>
 /// <param name="PreviousTextFile">The file holding the text from before the write, when it is not returned inline.</param>
+/// <param name="Repairs">Graphical bodies: what the server changed in the inserted or changed parts before writing (Ids, list typing, TypeList, ...).</param>
+/// <param name="Removals">Graphical bodies: what the edit removes, by network and operand name (or CFC element).</param>
+/// <param name="RemovalCount">Graphical bodies: the number to pass as allowRemoval when the removals are intended.</param>
 public sealed record PlcCodeWriteResult(bool Applied, bool Succeeded, string TreePath, string? PreviousText, string SafetyReason, string? Error,
     bool Verified = false, string? StoredState = null, int? StoredLength = null, bool? OnDisk = null, string? File = null, int Attempts = 0,
-    IReadOnlyList<string>? Warnings = null, TwinCatMcp.Source.CodeFileInfo? PreviousTextFile = null);
+    IReadOnlyList<string>? Warnings = null, TwinCatMcp.Source.CodeFileInfo? PreviousTextFile = null,
+    IReadOnlyList<string>? Repairs = null, IReadOnlyList<string>? Removals = null, int? RemovalCount = null);

@@ -120,4 +120,58 @@ public sealed class LocalCorpusTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.True(bodies > 0, "No graphical bodies found.");
         Assert.True(failures.Count == 0, string.Join("\n", failures.Take(30)));
     }
+
+    /// <summary>
+    /// The write checks never refuse a stored body written back unchanged, or with only the first network's title
+    /// changed: what TwinCAT stored is at worst an existing fault. Prints how often each rule finds one.
+    /// </summary>
+    [LocalCorpusFact]
+    public void The_write_checks_accept_every_stored_body_and_an_unrelated_edit()
+    {
+        var root = Environment.GetEnvironmentVariable("TWINCAT_CORPUS_DIR")!;
+        var files = Directory.EnumerateFiles(root, "*.TcPOU", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}") && !f.Contains("worktrees"));
+        var failures = new List<string>();
+        var rules = new Dictionary<string, int>(StringComparer.Ordinal);
+        var bodies = 0;
+        foreach (var file in files)
+        {
+            TcPlcObjectDocument doc;
+            try { doc = TcPlcObjectDocument.Load(file); }
+            catch (Exception ex) when (ex is System.Xml.XmlException or InvalidDataException) { continue; }
+            if (doc.GetGraphicalImplementationXml() is not { } xml)
+                continue;
+            bodies++;
+            try
+            {
+                var same = GraphicalWriteGuard.Check(xml, xml);
+                if (same.Refusal is not null)
+                    failures.Add($"{file}: unchanged: {same.Refusal.Split('\n')[0]}");
+                var kind = System.Xml.Linq.XElement.Parse(xml).Name.LocalName;
+                var violations = kind == "CFC" ? CfcValidator.Validate(xml) : kind == "NWL" ? NwlValidator.Validate(xml) : [];
+                foreach (var v in violations)
+                    rules[v.Rule] = rules.GetValueOrDefault(v.Rule) + 1;
+                if (kind == "NWL" && NwlNetworks.List(xml).Count > 0)
+                {
+                    var edited = BodyEdit.Apply(xml, r =>
+                    {
+                        if (BodyEdit.Networks(r)[0].Elements("v").FirstOrDefault(e => (string?)e.Attribute("n") == "Title") is { } title)
+                            title.Value = "\"Edited\"";
+                    });
+                    var check = GraphicalWriteGuard.Check(xml, edited, new GraphicalEditScope("replace", 1));
+                    if (check.Refusal is not null)
+                        failures.Add($"{file}: title edit: {check.Refusal.Split('\n')[0]}");
+                }
+            }
+            catch (Exception ex)
+            {
+                failures.Add($"{file}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+        output.WriteLine($"{bodies} graphical bodies; existing faults by rule:");
+        foreach (var (rule, count) in rules.OrderByDescending(r => r.Value))
+            output.WriteLine($"  {count,6} {rule}");
+        Assert.True(bodies > 0, "No graphical bodies found.");
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(30)));
+    }
 }

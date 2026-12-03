@@ -7,8 +7,10 @@ namespace TwinCatMcp.Automation;
 
 /// <summary>Options for <see cref="XaeShellSession.WritePlcObjectCodeAsync(string, bool, Func{string, string}, PlcCodeWriteOptions, string, CancellationToken)"/>.</summary>
 /// <param name="DryRun">Run every check and return the current text without writing.</param>
-/// <param name="AllowInputMismatch">Write an FBD/LD body although a box's InputFlags or input names do not line up with its inputs (reported as a warning).</param>
-public sealed record PlcCodeWriteOptions(bool DryRun = false, bool AllowInputMismatch = false);
+/// <param name="AllowInputMismatch">Write an FBD/LD body although a box gets fewer InputFlags entries than inputs (reported as a warning).</param>
+/// <param name="AllowRemoval">The removal count the caller expects (from a dry run); a graphical write that removes networks, boxes, operands, inputs, CFC elements or connections is refused unless this equals the count.</param>
+/// <param name="Scope">Read after the new text is made: the network a network operation named, so old and new networks are matched by the operation.</param>
+public sealed record PlcCodeWriteOptions(bool DryRun = false, bool AllowInputMismatch = false, int? AllowRemoval = null, Func<GraphicalEditScope?>? Scope = null);
 
 /// <summary>
 /// Creating PLC objects and writing their code, with the checks that keep a write from being lost without notice.
@@ -145,9 +147,13 @@ public sealed partial class XaeShellSession
         PlcFileLocation? location = null;
         List<MemberSnapshot>? snapshot = null;
         var restored = false;
+        IReadOnlyList<string>? repairs = null;
+        IReadOnlyList<string>? removals = null;
+        int? removalCount = null;
 
         PlcCodeWriteResult Refuse(string error) =>
-            new(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, error, Warnings: warnings.Count > 0 ? warnings : null);
+            new(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, error, Warnings: warnings.Count > 0 ? warnings : null,
+                Repairs: repairs, Removals: removals, RemovalCount: removalCount);
 
         try
         {
@@ -201,27 +207,28 @@ public sealed partial class XaeShellSession
                         return Refuse($"The new {newFormat} body is not well-formed XML ({ex.Message}); nothing was written.");
                     }
 
-                    if (newFormat == "NWL")
-                    {
-                        // Only mismatches this write would introduce are refused; ones the stored body already has
-                        // are reported, so an unrelated edit of such a body is still possible.
-                        var (introduced, existing) = NwlNetworks.NewIssues(previous, newText);
-                        if (introduced.Count > 0 && !options.AllowInputMismatch)
-                            return Refuse("The new body has boxes whose inputs and negation flags or input names do not line up: " +
-                                          string.Join(" | ", introduced.Take(10).Select(i => i.Message)) + (introduced.Count > 10 ? $" (+{introduced.Count - 10} more)" : "") +
-                                          " When an input is removed or added, remove or add the matching InputFlags entry (and input name) too. " +
-                                          "Nothing was written. Pass allowInputFlagMismatch=true only if this is intended.");
-                        warnings.AddRange(introduced.Select(i => "Accepted as requested (allowInputFlagMismatch): " + i.Message));
-                        warnings.AddRange(existing.Select(i => "Already in the stored body: " + i.Message));
-                        warnings.AddRange(NwlNetworks.NewDuplicateIds(previous, newText).Take(10));
-                    }
+                    // Rules of the format (FBD/LD and CFC), checked on the stored and the new body: only what this
+                    // write introduces is refused, so an unrelated edit of a body with a known oddity is possible.
+                    // The server repairs what it can derive in the inserted or changed parts, and refuses a body
+                    // that lost networks, boxes, operands, inputs, CFC elements or connections unless the caller
+                    // passed the removal count.
+                    var declaration = newFormat == "CFC" ? ReadAspect(item, implementation: false) : null;
+                    var guard = GraphicalWriteGuard.Check(previous, newText, options.Scope?.Invoke(), options.AllowRemoval, options.AllowInputMismatch, declaration);
+                    warnings.AddRange(guard.Warnings);
+                    repairs = guard.Repairs.Count > 0 ? guard.Repairs : null;
+                    removals = guard.Removals.Count > 0 ? guard.Removals : null;
+                    removalCount = guard.RemovalCount > 0 ? guard.RemovalCount : null;
+                    if (guard.Refusal is not null)
+                        return Refuse(guard.Refusal + " Nothing was written.");
+                    newText = guard.Body;
+                    requested = newText;
                     textToSet = GraphicalXml.PrepareForWrite(newText);
                 }
             }
 
             if (options.DryRun)
                 return new PlcCodeWriteResult(Applied: false, Succeeded: true, treePath, previous, safetyReason, Error: null,
-                    StoredLength: previous.Length, Warnings: warnings.Count > 0 ? warnings : null);
+                    StoredLength: previous.Length, Warnings: warnings.Count > 0 ? warnings : null, Repairs: repairs, Removals: removals, RemovalCount: removalCount);
 
             // ---- before the write: nothing of this file may be pending in the IDE only ----
             location = TryLocate(item);
@@ -325,7 +332,7 @@ public sealed partial class XaeShellSession
 
             return new PlcCodeWriteResult(applied, Succeeded: error is null, treePath, previous, safetyReason, error,
                 Verified: check.Matches, StoredState: check.State, StoredLength: check.StoredLength, OnDisk: onDisk, File: location?.FilePath,
-                Attempts: attempts, Warnings: warnings.Count > 0 ? warnings : null);
+                Attempts: attempts, Warnings: warnings.Count > 0 ? warnings : null, Repairs: repairs, Removals: removals, RemovalCount: removalCount);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

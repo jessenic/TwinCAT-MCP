@@ -138,25 +138,43 @@ files (`.xml`, `.st`, `.txt`, name plus timestamp) in `outputDirectory` (same pa
 or `%TEMP%\TwinCatMcp\plc-code`; an existing file is never overwritten, so a project file
 cannot be replaced this way.
 
-Every FBD/LD write checks each box: the `InputFlags` list (per-input negations) and the
-`InputParam` names must have one entry per input in `InputItems`, otherwise the negations
-move to other inputs while the XML stays valid and the build passes. A function block call
-needs a name for every input; operator boxes store no names (or only `EN`), and functions,
-programs, actions and methods may come without names. A write that introduces such a box
-is refused and names the network and box; `allowInputFlagMismatch=true` writes it anyway
-and returns the finding as a warning. A mismatch the body already had is a warning only as
-long as its box is unchanged (the network's number and title do not matter); editing that
-box without repairing it counts as introducing the mismatch.
+Every graphical write (`write_plc_object_implementation` with an FBD, LD or CFC body, and
+`edit_plc_object_network`) is checked against the rules TwinCAT's own bodies follow, before
+anything is written. SFC bodies pass through unchecked.
 
-Item Ids are not renumbered. A network that was copied from another one keeps its Ids;
-Ids that become duplicates through a write are reported in `Warnings`.
+- FBD/LD: the archive structure and the object types, the fields each type stores, value
+  formats, list typing (`cet` on a list of one type, `t` on every item of a mixed list), the
+  `TypeList`, unique item Ids, demux `VarId`s and `BranchCounter`, box flags, `EN`, call
+  type and box type, function block instances, labels, and the `InputFlags` list: it is null
+  or has at least one entry per input, otherwise the negations move to other inputs while
+  the XML stays valid and the build passes. The count of `InputParam` names is not checked.
+- CFC: the element list, Bounds, unique Ids, connections that point at existing pins, one
+  connection per input, box pin texts and the `TypeList`. Feedback loops and (with the
+  declaration) unknown instances are warnings; overlapping elements are a warning when the
+  edit makes them overlap.
 
-Graphical XML is not validated beyond this. A body XAE cannot load (for example a network
-that uses archive types the body's `TypeList` does not declare) is not caught before the
-write: on 3.1.4026 the POU could then no longer be looked up in the tree, and the write
-result said so (`Applied=true`, `StoredState` `unknown`, with the text from before). Edit
-XML that XAE produced rather than composing boxes from nothing; use PLCopen import for new
-logic.
+The check is differential. The rules run on the stored body and on the new one, and only a
+violation the edit introduces refuses the write. A violation the stored body already had
+comes back in `Warnings` ("Already in the stored body"), so a legacy fault never blocks an
+unrelated edit. A violation is identified by its network and its place in the network, and
+by content when the element moved. A second violation on an element that already has one
+is new and is refused. `allowInputFlagMismatch=true` turns a refused `InputFlags` finding
+into a warning.
+
+Some faults are repaired instead, and only in the networks the edit inserts or changes:
+list typing, the `TypeList` (types added and unused types removed, from the archive type
+catalog), Ids and demux `VarId`s already used elsewhere in the body, and `BranchCounter`.
+Each repair is listed in `Repairs`.
+
+Removal guard: a write that drops a network, a box or an operand from a network, an input
+of a box, or a CFC element or connection is refused. `Removals` names what would go, by
+network and operand name, and `RemovalCount` is the number to pass as `allowRemoval` when
+the removal is intended; a dry run reports both. A network deleted with
+`edit_plc_object_network` `operation=delete` is the requested removal and needs no
+`allowRemoval`. The file-based `write_pou_implementation` takes ST bodies only.
+
+Edit XML that XAE produced rather than composing boxes from nothing; use PLCopen import for
+new logic.
 
 ### Verified writes
 

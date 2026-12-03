@@ -290,6 +290,15 @@ public static class AutomationTools
         "Applied=true with StoredState 'unknown' means the text was set but could not be read back; PreviousText (or PreviousTextFile) still holds the text from before. " +
         "A newly created object can be written at once. ";
 
+    private const string GraphicalChecksNote =
+        "FBD/LD and CFC bodies are checked against the format's rules on the stored and on the new body; only rules the write newly breaks are refused " +
+        "(Error lists them), and the ones the stored body already breaks come back as warnings, so a body TwinCAT wrote with an oddity can still be edited. " +
+        "FBD/LD: every element has its type's fields, list typing, TypeList, value forms, unique Ids, demux VarIds, and per box: InputFlags at least as long as InputItems, " +
+        "parameter lists, EN/ENO, function block instance. CFC: unique Ids, connections between existing pins, one connection per input, box texts, Bounds. " +
+        "In the inserted or changed networks the server repairs list typing, Ids and demux VarIds already used elsewhere, BranchCounter, and TypeList entries; Repairs lists each change. " +
+        "A write that removes something is refused unless allowRemoval equals the count: a dropped network, or fewer boxes, operands or box inputs in a network " +
+        "(CFC: fewer elements or connections). A dry run returns Removals (by network and operand name) and RemovalCount. ";
+
     [McpServerTool, Description("Replaces the declaration block (e.g. 'FUNCTION_BLOCK ...' header plus VAR sections) of a PLC object through " +
         "the open XAE session's Automation Interface — the change lands in the IDE's project, exactly as if typed in the editor. " +
         "PREFER this over the file-based WritePouDeclaration whenever an XAE session has the project open: direct file edits are invisible " +
@@ -329,9 +338,7 @@ public static class AutomationTools
         "(e.g. the file from ReadPlcObjectCode toFile=true, edited) or change one network with EditPlcObjectNetwork. " +
         "A graphical write makes XAE reload the whole POU file from disk; the tool saves pending text of that file first, compares every other " +
         "member (actions, methods, properties) before and after, writes back text that reverted and fails if something could not be put back. " +
-        "FBD/LD boxes are checked: a box's InputFlags list (per-input negations) must have as many entries as InputItems (and input names, where named); " +
-        "a write that introduces a mismatch is refused, because negations would silently move to other inputs. A mismatch counts as already there (warning only) while its box is unchanged; " +
-        "a function block call needs one input name per input. allowInputFlagMismatch=true writes anyway, with a warning. Item Ids that become duplicates (a copied network) are reported as a warning. " +
+        GraphicalChecksNote +
         "If the object's file cannot be determined, a graphical write is refused (the other members of the POU could not be protected). " +
         "To create graphical logic from scratch, PLCopen XML via ImportPlcObject is an alternative (it lands at the path recorded in the file). " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log.")]
@@ -342,7 +349,8 @@ public static class AutomationTools
         [Description("The complete new implementation source text, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
         [Description("If true, run all checks and return the current text (PreviousText; with newImplementationTextFile as PreviousTextFile) without writing to the project. Default false.")] bool dryRun = false,
         [Description("Absolute local path of a .st, .txt or .xml file holding the new implementation (ST or graphical XML), instead of newImplementationText. Strict UTF-8 (or UTF-16 with BOM): an ANSI/Windows-1252 file is refused, because its non-ASCII characters would be damaged. No network (\\\\server\\share) or \\\\?\\ paths. The file is only read; the previous body is then returned as a file too (PreviousTextFile).")] string? newImplementationTextFile = null,
-        [Description("FBD/LD: write although a box's InputFlags or input names do not line up with its inputs. Default false.")] bool allowInputFlagMismatch = false,
+        [Description("FBD/LD: write although a box gets fewer InputFlags entries than inputs. Default false.")] bool allowInputFlagMismatch = false,
+        [Description("FBD/LD/CFC: the number of removals the write may make (networks, boxes, operands, box inputs; CFC elements and connections). Run with dryRun=true first: RemovalCount and Removals say what would go. Omit when nothing is to be removed.")] int? allowRemoval = null,
         CancellationToken cancellationToken = default)
     {
         var text = TwinCatMcp.Source.ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile));
@@ -352,17 +360,19 @@ public static class AutomationTools
             return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
 
         var result = await session.WritePlcObjectCodeAsync(treePath, implementation: true, _ => text,
-            new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch), decision.Reason, cancellationToken);
+            new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch, allowRemoval), decision.Reason, cancellationToken);
         return Serialize(PreviousToFile(result, treePath, "implementation", toFile: newImplementationTextFile is not null));
     }
 
     [McpServerTool, Description("Changes ONE network of an FBD/LD body without sending the whole diagram: replace or delete a network, or insert a new one. " +
         "Read the network first with ReadPlcObjectCode(network='<number or title>') (or listNetworks=true for the list), edit its XML (one <o> element with a " +
         "NetworkItems list) and pass it back here; the rest of the body is kept as it is. The write goes through the same verified path as " +
-        "WritePlcObjectImplementation (read-back comparison, file check, protection of the POU's other members, InputFlags check) and returns the same result fields; " +
+        "WritePlcObjectImplementation (read-back comparison, file check, protection of the POU's other members, format rules, removal guard) and returns the same result fields; " +
         "the body from before the edit is saved to a file (PreviousTextFile) instead of being returned, also for a dry run and when the write could not be verified. " +
         "A network read with minifyGraphicalXml=true can be passed as it is. " +
-        "For an inserted network, give its items Ids that are not used elsewhere in the body when it was copied from another network; Ids that become duplicates are reported in Warnings. " +
+        "A network copied from another one may keep its Ids: the server gives Ids and demux VarIds that are used elsewhere in the body new values and lists that in Repairs. " +
+        "replace refuses a network with fewer boxes, operands or box inputs than before unless allowRemoval equals RemovalCount from a dry run; delete removes the named network " +
+        "(its content is listed in Warnings) and nothing else. " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to run the checks without writing.")]
     public static async Task<string> EditPlcObjectNetwork(
         XaeShellSession session,
@@ -372,8 +382,9 @@ public static class AutomationTools
         [Description("replace/delete: the network's 1-based number, or its title or label; '#3' always means position 3 (needed when titles are numbers: a number that is also another network's title is refused as ambiguous). insert: the number the new network gets (1 = first); omit or 0 to append.")] string? network = null,
         [Description("replace/insert: the network's XML (one <o> element as returned by ReadPlcObjectCode with network=...). Give this or networkXmlFile.")] string? networkXml = null,
         [Description("replace/insert: absolute local path of a .xml or .txt file (strict UTF-8) holding the network's XML, instead of networkXml. The file is only read.")] string? networkXmlFile = null,
-        [Description("Write although a box's InputFlags or input names do not line up with its inputs. Default false.")] bool allowInputFlagMismatch = false,
+        [Description("Write although a box gets fewer InputFlags entries than inputs. Default false.")] bool allowInputFlagMismatch = false,
         [Description("If true, run all checks without writing. Default false.")] bool dryRun = false,
+        [Description("replace: the number of removals the new network may make (boxes, operands, box inputs), as RemovalCount from a dry run. Omit when nothing is to be removed.")] int? allowRemoval = null,
         CancellationToken cancellationToken = default)
     {
         var op = operation?.Trim().ToLowerInvariant();
@@ -411,13 +422,15 @@ public static class AutomationTools
                     affected = position == 0 ? TwinCatMcp.Source.NwlNetworks.List(updated).Count : position;
                     return updated;
             }
-        }, new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch), decision.Reason, cancellationToken);
+        }, new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch, allowRemoval,
+            Scope: () => affected is { } n ? new TwinCatMcp.Source.GraphicalEditScope(op!, n) : null), decision.Reason, cancellationToken);
 
         var shaped = PreviousToFile(result, treePath, "implementation", toFile: true);
         return Serialize(new
         {
             shaped.Applied, shaped.Succeeded, shaped.TreePath, Operation = op, Network = affected, shaped.SafetyReason, shaped.Error,
-            shaped.Verified, shaped.StoredState, shaped.StoredLength, shaped.OnDisk, shaped.File, shaped.Attempts, shaped.Warnings, shaped.PreviousTextFile,
+            shaped.Verified, shaped.StoredState, shaped.StoredLength, shaped.OnDisk, shaped.File, shaped.Attempts, shaped.Warnings,
+            shaped.Repairs, shaped.Removals, shaped.RemovalCount, shaped.PreviousTextFile,
             // Only when the file for the previous body could not be written.
             shaped.PreviousText,
         });
