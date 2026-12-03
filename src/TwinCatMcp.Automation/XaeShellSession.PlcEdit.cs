@@ -184,7 +184,9 @@ public sealed partial class XaeShellSession
             {
                 // Both modes compare with a check before the write: the messages XAE happened to show before (an old
                 // build, or nothing) would make the object's old errors look new. A check and a build give the same
-                // compiler lines (measured on 4024 and 4026).
+                // compiler lines for one PLC project (measured on 4024 and 4026). The check covers only the object's
+                // PLC project and a build covers the solution, so messages of other PLC projects never count as the
+                // object's (PlcEditTransaction.BelongsTo with the PLC project folder).
                 progress.Step = "the check before the write";
                 var beforeRun = Observed("baseline: before the check", ReadPlcMessages(problems));
                 var baselineVerdict = RunCheckAllObjects(treePath);
@@ -504,7 +506,8 @@ public sealed partial class XaeShellSession
         var (afterRun, complete) = SettledMessages(beforeRun, verdict, problems);
         Observed($"verify: after the {Mode(mode)} (verdict {verdict}, complete {complete})", afterRun);
         var run = PlcEditTransaction.RunMessages(beforeRun, afterRun);
-        return PlcEditTransaction.Assess(mode, verdict, baselineKind, baseline, baselineComplete, run, complete, objectNames, objectFile, problems);
+        return PlcEditTransaction.Assess(mode, verdict, baselineKind, baseline, baselineComplete, run, complete, objectNames, objectFile, problems,
+            PlcEditTransaction.PlcProjectDirectoryOf(objectFile));
     }
 
     /// <summary>CheckAllObjects on the PLC project the object belongs to. It compiles without saving (measured).</summary>

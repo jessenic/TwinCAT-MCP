@@ -263,6 +263,46 @@ public sealed class PlcEditTransactionE2eTests : IAsyncLifetime
         }
     }
 
+    [XaeScratchE2eFact]
+    public async Task A_build_does_not_call_an_old_error_of_a_same_named_object_in_another_plc_project_new()
+    {
+        var session = _session!;
+        var ct = CancellationToken.None;
+        try
+        {
+            await SetUpAsync(otherWithError: false, ct);
+            // A second PLC project whose MAIN has an error from before. The check before the write covers Plc1 only.
+            const string root2 = "TIPC^Plc2^Plc2 Project";
+            await Step(E2eScratch.AddPlcProjectAsync(() => session.AddPlcProjectAsync("Plc2", "Standard PLC Template", ct), ct), "adding the second PLC project");
+            Assert.True((await session.WritePlcObjectCodeAsync(root2 + "^POUs^MAIN", true, "bOldError := TRUE;\r\n", false, "e2e", ct)).Verified);
+            Assert.True((await session.SaveAllAsync("e2e", ct)).Succeeded);
+
+            const string main = Root + "^POUs^MAIN";
+            var read = await session.ReadPlcObjectCodeAsync(main, ct);
+            Assert.True(read.Succeeded, read.Error);
+            var result = await Step(session.EditPlcObjectAsync(main, new PlcEditRequest
+            {
+                Implementation = _ => "PRG_Edit();\r\nPRG_Other();\r\n// edited\r\n",
+                ExpectedImplementationHash = read.ImplementationHash,
+                Verify = PlcVerifyMode.Build,
+            }, "e2e", ct), "the edit of Plc1's MAIN with a build");
+            Log("build with an old error in Plc2", result);
+            Assert.True(result.Verification!.Ran);
+            Assert.Equal(false, result.Verification.CompilerVerdict);
+            Assert.True(result.Verification.Passed);
+            Assert.Empty(result.Verification.NewErrors);
+            Assert.Contains(result.Verification.OtherNewErrors, e => e.Description.Contains("bOldError", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains("other PLC projects", result.Verification.Note);
+            Assert.False(result.RolledBack);
+            Assert.Contains("// edited", (await session.ReadPlcObjectCodeAsync(main, ct)).Implementation);
+        }
+        catch
+        {
+            await EndOwnedXaeAsync();
+            throw;
+        }
+    }
+
     private async Task EndOwnedXaeAsync()
     {
         try { _output.WriteLine(await _session!.TerminateOwnedXaeAsync(CancellationToken.None)); }

@@ -283,10 +283,11 @@ public static class PlcEditTransaction
     /// error of the object was found.
     /// </summary>
     public static PlcEditVerification Assess(PlcVerifyMode mode, bool? verdict, string baselineKind, IReadOnlyList<PlcIdeMessage> baseline, bool baselineComplete,
-        IReadOnlyList<PlcIdeMessage> run, bool runComplete, IReadOnlyList<string> objectNames, string? objectFile, IReadOnlyList<string>? problems = null)
+        IReadOnlyList<PlcIdeMessage> run, bool runComplete, IReadOnlyList<string> objectNames, string? objectFile, IReadOnlyList<string>? problems = null,
+        string? plcProjectDirectory = null)
     {
         var name = mode.ToString().ToLowerInvariant();
-        var (mine, other) = NewErrors(baseline, run, objectNames, objectFile);
+        var (mine, other) = NewErrors(baseline, run, objectNames, objectFile, plcProjectDirectory);
         IReadOnlyList<PlcIdeMessage>? uncertain = null;
         var notes = new List<string>();
         if (!baselineComplete && (mine.Count > 0 || other.Count > 0))
@@ -299,6 +300,9 @@ public static class PlcEditTransaction
                 mine = [];
             }
         }
+        if (mode == PlcVerifyMode.Build && other.Any(m => InOtherPlcProject(m, plcProjectDirectory)))
+            notes.Add("The build compiled every PLC project of the solution, but the check before the write covered only the object's PLC project. " +
+                      "Errors in other PLC projects are in OtherNewErrors and may be old.");
         bool? passed = mine.Count > 0 ? false : uncertain is not null ? null : true;
         if (!runComplete && verdict == false && mine.Count == 0)
         {
@@ -320,7 +324,7 @@ public static class PlcEditTransaction
     /// an error listed twice after and once before is new once), split into those of the object and the others.
     /// </summary>
     public static (IReadOnlyList<PlcIdeMessage> Object, IReadOnlyList<PlcIdeMessage> Other) NewErrors(
-        IReadOnlyList<PlcIdeMessage> baseline, IReadOnlyList<PlcIdeMessage> after, IReadOnlyList<string> objectNames, string? objectFile)
+        IReadOnlyList<PlcIdeMessage> baseline, IReadOnlyList<PlcIdeMessage> after, IReadOnlyList<string> objectNames, string? objectFile, string? plcProjectDirectory = null)
     {
         static bool IsError(PlcIdeMessage m) => m.Severity.Equals("Error", StringComparison.OrdinalIgnoreCase);
         var counts = baseline.Where(IsError).GroupBy(Key).ToDictionary(g => g.Key, g => g.Count());
@@ -334,7 +338,7 @@ public static class PlcEditTransaction
                 counts[key] = count - 1;
                 continue;
             }
-            (BelongsTo(message, objectNames, objectFile) ? mine : other).Add(message);
+            (BelongsTo(message, objectNames, objectFile, plcProjectDirectory) ? mine : other).Add(message);
         }
         return (Dedupe(mine), Dedupe(other));
 
@@ -357,28 +361,118 @@ public static class PlcEditTransaction
         static string Core(string description) => Blanks.Replace(Position.Replace(description, ""), " ").Trim();
     }
 
+    // "C:\s\Plc1\POUs\PRG_Edit.TcPOU(6) : error: ..." or "...PRG_Edit.TcPOU(PRG_Edit)(4,5): error : ...": the file path
+    // a compiler line starts with, and the position groups after it.
+    private static readonly Regex LeadingPath = new(@"^\s*(?<path>(?:[A-Za-z]:[\\/]|\\\\)[^\r\n]*?\.[A-Za-z][A-Za-z0-9]*)\s*(?=\()", RegexOptions.CultureInvariant);
+    private static readonly Regex PositionGroups = new(@"^(\s*\([^)\r\n]*\))+\s*:?", RegexOptions.CultureInvariant);
+
     /// <summary>
-    /// Whether a message is about the edited object: its file (the error list's File or the file name in the line)
-    /// is the object's file, or it names the object as a whole word (an error in a caller that says the object is
-    /// not defined is about the object too).
+    /// Whether a message is about the edited object. A message whose file (the Error List's File, or the path a
+    /// compiler line starts with) lies in another PLC project than <paramref name="plcProjectDirectory"/> is not. A
+    /// message whose file is the object's file is. Otherwise it is when its text after the path names the object as a
+    /// whole word (an error in a caller that says the object is not defined is about the object too). A line without
+    /// a path belongs to the object when it holds the object's file name as a whole name.
     /// </summary>
-    public static bool BelongsTo(PlcIdeMessage message, IReadOnlyList<string> objectNames, string? objectFile)
+    /// <param name="plcProjectDirectory">The folder of the object's PLC project (.plcproj), when known. A build compiles
+    /// every PLC project of the solution, and their objects can have the same names.</param>
+    public static bool BelongsTo(PlcIdeMessage message, IReadOnlyList<string> objectNames, string? objectFile, string? plcProjectDirectory = null)
     {
-        var fileName = objectFile is null ? null : Path.GetFileName(objectFile);
-        if (fileName is { Length: > 0 })
+        var (path, text) = Located(message);
+        var fileName = objectFile is null ? null : SafeFileName(objectFile);
+        if (path is not null)
         {
-            if (message.File is { Length: > 0 } file && string.Equals(SafeFileName(file), fileName, StringComparison.OrdinalIgnoreCase))
+            if (plcProjectDirectory is not null && IsRooted(path) && !IsUnder(path, plcProjectDirectory))
+                return false;
+            if (fileName is { Length: > 0 } && string.Equals(SafeFileName(path), fileName, StringComparison.OrdinalIgnoreCase))
                 return true;
-            if (message.Description.Contains(fileName, StringComparison.OrdinalIgnoreCase))
-                return true;
+        }
+        else if (fileName is { Length: > 0 } &&
+                 Regex.IsMatch(text, $@"(?<![A-Za-z0-9_.]){Regex.Escape(fileName)}(?![A-Za-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            return true;
         }
         foreach (var name in objectNames.Where(n => n.Length > 0))
         {
-            if (Regex.IsMatch(message.Description, $@"(?<![A-Za-z0-9_]){Regex.Escape(name)}(?![A-Za-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            if (Regex.IsMatch(text, $@"(?<![A-Za-z0-9_]){Regex.Escape(name)}(?![A-Za-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 return true;
         }
         return false;
     }
+
+    /// <summary>The file a message is about (the Error List's File, else the path its line starts with) and its text after that path.</summary>
+    internal static (string? Path, string Text) Located(PlcIdeMessage message)
+    {
+        var match = LeadingPath.Match(message.Description);
+        var text = message.Description;
+        string? linePath = null;
+        if (match.Success)
+        {
+            linePath = match.Groups["path"].Value.Trim();
+            var rest = message.Description[match.Length..];
+            text = PositionGroups.Match(rest) is { Success: true } groups ? rest[groups.Length..] : rest;
+        }
+        return (message.File is { Length: > 0 } file ? file : linePath, text);
+    }
+
+    /// <summary>Whether a message's file lies outside <paramref name="plcProjectDirectory"/> (another PLC project of the solution).</summary>
+    public static bool InOtherPlcProject(PlcIdeMessage message, string? plcProjectDirectory)
+        => plcProjectDirectory is not null && Located(message).Path is { } path && IsRooted(path) && !IsUnder(path, plcProjectDirectory);
+
+    /// <summary>The folder of the PLC project (the nearest .plcproj at or above the object's file), or null.</summary>
+    public static string? PlcProjectDirectoryOf(string? objectFile)
+    {
+        if (string.IsNullOrEmpty(objectFile))
+            return null;
+        try
+        {
+            var folder = Path.GetDirectoryName(Path.GetFullPath(objectFile));
+            for (var level = 0; folder is not null && level <= 8; level++, folder = Path.GetDirectoryName(folder))
+            {
+                if (Directory.Exists(folder) && Directory.EnumerateFiles(folder, "*.plcproj").Any())
+                    return folder;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+        }
+        return null;
+    }
+
+    private static bool IsRooted(string path)
+    {
+        try { return Path.IsPathFullyQualified(path); }
+        catch (ArgumentException) { return false; }
+    }
+
+    private static bool IsUnder(string path, string directory)
+    {
+        var full = Canonical(path);
+        var root = Canonical(directory).TrimEnd('\\', '/');
+        return full.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) || full.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The full path, with 8.3 short names made long when the path exists (XAE and the tree can differ in that).</summary>
+    private static string Canonical(string path)
+    {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return path; }
+        if (!full.Contains('~') || !OperatingSystem.IsWindows())
+            return full;
+        try
+        {
+            var buffer = new System.Text.StringBuilder(1024);
+            var length = GetLongPathName(full, buffer, buffer.Capacity);
+            return length > 0 && length < buffer.Capacity ? buffer.ToString() : full;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return full;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "GetLongPathNameW")]
+    private static extern int GetLongPathName(string shortPath, System.Text.StringBuilder longPath, int bufferLength);
 
     private static string SafeFileName(string path)
     {

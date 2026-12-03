@@ -61,10 +61,11 @@ public sealed partial class XaeShellSession
     /// <summary>
     /// Walks the subtree at <paramref name="rootRelative"/> of a PLC project. Entries under one of
     /// <paramref name="textRoots"/> also get their GUID (from the file), language, hashes and fingerprint; their
-    /// declarations go into <paramref name="declarations"/> when it is given.
+    /// declarations go into <paramref name="declarations"/> and their implementations into
+    /// <paramref name="implementations"/> when given.
     /// </summary>
     private PlcTreeSnapshot SnapshotTree(object sysManager, string projectPath, string rootRelative, IReadOnlyCollection<string>? textRoots = null,
-        Dictionary<string, string>? declarations = null, int maxEntries = 5000)
+        Dictionary<string, string>? declarations = null, int maxEntries = 5000, Dictionary<string, string>? implementations = null)
     {
         var entries = new List<PlcTreeEntry>();
         var truncated = false;
@@ -92,6 +93,8 @@ public sealed partial class XaeShellSession
                 var implementation = ReadAspect(node, implementation: true);
                 if (declaration is not null && declarations is not null)
                     declarations[relative] = declaration;
+                if (implementation is not null && implementations is not null)
+                    implementations[relative] = implementation;
                 var guid = TryLocate(node) is { } location ? PlcObjectFile.Find(location.FilePath, location.Names)?.Id : null;
                 entries.Add(new PlcTreeEntry(path, relative, name, kind, guid,
                     implementation is null ? null : GraphicalLanguage(implementation) ?? "ST",
@@ -219,6 +222,9 @@ public sealed partial class XaeShellSession
         bool exists;
         var relatives = new List<string>();
         var expectations = new List<PlcExportExpectation>();
+        // The bodies of the selection, read only when the LD export of this build can lose box-fed negations.
+        Dictionary<string, string>? bodies = null;
+        int? ruleBuild = null;
         object iecProject;
         try
         {
@@ -248,9 +254,12 @@ public sealed partial class XaeShellSession
             var sysManager = GetOrCreateSysManager();
             iecProject = ComInvoke(sysManager, "LookupTreeItem", projectPath)!;
             projectPath = TryGetString(() => (string)ComGet(iecProject, "PathName")!) ?? projectPath;
+            ruleBuild = TwinCatBuilds.Parse(TwinCatBuild(pinnedOnly: true));
+            if (!dryRun && !TwinCatBuilds.Is4026OrLater(ruleBuild))
+                bodies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var relative in relatives)
             {
-                var snapshot = SnapshotTree(sysManager, projectPath, relative);
+                var snapshot = bodies is null ? SnapshotTree(sysManager, projectPath, relative) : SnapshotTree(sysManager, projectPath, relative, [relative], implementations: bodies);
                 expectations.AddRange(PlcExportCheck.Expect(snapshot, relative).Where(e => expectations.All(x => !x.RelativePath.Equals(e.RelativePath, StringComparison.OrdinalIgnoreCase))));
                 if (relative.Length > 0 && snapshot.Find(relative) is { } root && root.Kind != "Folder" && PlcExportCheck.ExportedKinds.Contains(root.Kind) is false)
                     throw new ArgumentException($"'{projectPath}^{relative}' is a {root.Kind}; PLCopen export takes POUs, data types, global variable lists and folders.");
@@ -307,6 +316,8 @@ public sealed partial class XaeShellSession
             }
             if (check.NotChecked.Count > 0)
                 warnings.Add($"Not checked against the file (kinds the reader does not know): {string.Join(", ", check.NotChecked)}.");
+            if (bodies is not null && LdExportLossWarning(bodies, ruleBuild) is { } lost)
+                warnings.Add(lost);
 
             File.Move(temp, target, overwrite);
             var written = PlcOpenManifest.Read(target);
@@ -327,6 +338,24 @@ public sealed partial class XaeShellSession
             try { if (File.Exists(temp)) File.Delete(temp); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.LogDebug(ex, "The temp export file could not be removed."); }
         }
+    }
+
+    /// <summary>
+    /// The warning for LD bodies whose box-fed negations the 3.1.4024 LD PLCopen export drops or moves (measured on
+    /// 3.1.4024.78, docs/GRAPHICAL_PROBES.md section 14.1), or null when the bodies have none.
+    /// </summary>
+    internal static string? LdExportLossWarning(IReadOnlyDictionary<string, string> bodies, int? build)
+    {
+        if (TwinCatBuilds.Is4026OrLater(build))
+            return null;
+        var lost = bodies.OrderBy(b => b.Key, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(b => LdBoxFedNegations.InNwl(b.Value).Select(n => $"{b.Key} {n}")).ToList();
+        if (lost.Count == 0)
+            return null;
+        return $"The file is not a faithful copy: {lost.Count} negation(s) on a box input that another box feeds, in LD, are not in it as stored " +
+               $"({string.Join("; ", lost.Take(10))}{(lost.Count > 10 ? " ..." : "")}). The build is {TwinCatBuilds.Describe(build)}, and the 3.1.4024 LD " +
+               "PLCopen export drops such a negation or moves it to another pin (measured). The project and its compiled code keep it. Importing this " +
+               "file gives a POU that builds as different logic. Move these objects with their native files (import_plc_source_files) instead.";
     }
 
     // ---- PLCopen import -------------------------------------------------------------------------------------
@@ -415,7 +444,9 @@ public sealed partial class XaeShellSession
             if (inTheWay.Count > 0)
                 project = SnapshotTree(sysManager, projectPath, "", inTheWay, declarations);
             build = TwinCatBuild();
-            plan = PlcOpenImportPlanner.Plan(manifest, project, mode, build, options.AllowChildRemoval);
+            // The FBD/LD rules trust only the remote manager or a pinned project (an unpinned project opens with any build).
+            var ruleBuild = TwinCatBuilds.Parse(TwinCatBuild(pinnedOnly: true));
+            plan = PlcOpenImportPlanner.Plan(manifest, project, mode, build, options.AllowChildRemoval, ruleBuild);
             ioVariables = IoVariablesOf(declarations.Where(d => plan.Replaced.Any(r => d.Key.Equals(r.LandingPath, StringComparison.OrdinalIgnoreCase) ||
                                                                                        d.Key.StartsWith(r.LandingPath + "^", StringComparison.OrdinalIgnoreCase)))
                 .ToDictionary(d => d.Key, d => d.Value));

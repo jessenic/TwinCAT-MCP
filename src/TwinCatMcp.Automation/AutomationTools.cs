@@ -552,7 +552,8 @@ public static class AutomationTools
         "Steps: both parts are checked first (hashes, format, rules, removals), so a refusal writes nothing; one backup holds the object and all its parts (BackupPath); " +
         "the declaration is written first, then the implementation, each through the verified write (read-back, file check, other members protected); both are read back. " +
         "verify=check runs CheckAllObjects before and after the writes, and verify=build runs CheckAllObjects before them and builds after them; NewErrors lists the errors that are new and belong to the object " +
-        "(its file, or its name in the message), OtherNewErrors the new errors elsewhere. If the check before the write did not show all its messages in time, errors of the object " +
+        "(its file, or its name in the message; never a message of another PLC project), OtherNewErrors the new errors elsewhere. The check covers the object's PLC project " +
+        "and a build the whole solution, so with verify=build errors of other PLC projects are in OtherNewErrors even when they are old. If the check before the write did not show all its messages in time, errors of the object " +
         "that may be old go to PossiblyPreExistingErrors, Passed is null, nothing is rolled back for them and the edit is kept. CheckAllObjects does not save. A build SAVES the project first (measured), so with " +
         "verify=build the edited text reaches the disk even when it is rolled back afterwards; Persistence says what was saved. " +
         "rollbackOnError (default true): when a write fails or NewErrors is not empty, every part the edit wrote is written back, but only while it still holds what the edit wrote; " +
@@ -783,7 +784,8 @@ public static class AutomationTools
         "onConflict says what happens to an object that exists already at its landing path: fail (default) refuses the import before XAE is called; " +
         "replace replaces it in place (TwinCAT 3.1.4026 and later only, function blocks only; it deletes children the file does not hold, which needs " +
         "allowChildRemoval=true; the project is saved first and every replaced object is backed up with its native file); skip leaves it as it is; " +
-        "rename imports a copy named Name_1. A name used in another folder is always refused. dryRun=true returns the plan: landing path, conflict and " +
+        "rename imports a copy named Name_1. A name used in another folder is always refused. An LD body that negates a box input fed by another box or a parallel branch, " +
+        "or a box output, is refused on TwinCAT 3.1.4024 and when the build is not known: that import stores a box-fed negation without it (measured). dryRun=true returns the plan: landing path, conflict and " +
         "action per object, folders that would be created, and refusals; Succeeded=true when the import would run. After the import a post-check compares " +
         "the tree before and after: every object of the file must exist with its children and language and with the ST bodies of the file, no unexpected " +
         "Name_N object may appear, and nothing may be removed that the plan did not name; GUID changes and removed children are listed, and for replaced " +
@@ -826,7 +828,9 @@ public static class AutomationTools
         "methods and properties. XAE writes to a temp file next to the target; the file is then compared with the tree, and a missing object or child fails " +
         "the export, with the list. Declarations the file holds only as PLCopen variables (no plain text: comments, pragmas and access modifiers are lost on " +
         "import; TwinCAT 3.1.4024 never writes plain text) are named in Warnings, or fail the export with requirePlainText=true. Only a complete file is moved " +
-        "into place. The target must be an absolute local path outside the PLC project folders, without a TwinCAT file extension; an existing file is refused " +
+        "into place. On TwinCAT 3.1.4024, and when the build is not known, Warnings names every LD negation on a box input fed by another box: that export " +
+        "drops or moves it (measured), so importing the file gives different logic. " +
+        "The target must be an absolute local path outside the PLC project folders, without a TwinCAT file extension; an existing file is refused " +
         "unless overwrite=true. Returns the manifest: objects, children, languages, folders, GUIDs and hashes. dryRun=true resolves the selection, checks " +
         "the target and lists what the file should hold. Not gated by the safety toggles; recorded to the audit log (it writes to disk).")]
     public static async Task<string> ExportPlcObject(

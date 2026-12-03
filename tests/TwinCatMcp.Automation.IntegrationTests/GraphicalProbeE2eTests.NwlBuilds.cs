@@ -89,6 +89,21 @@ public sealed partial class GraphicalProbeE2eTests
             var build = await BuildProbeAsync(ct);
             Row("all", "build after reopen", "-", "-", build.Succeeded ? "ok" : CompilerLines(await BuildOutputErrorsAsync(ct)), "-");
 
+            // export_plc_object names the box-fed LD negations the 3.1.4024 LD export loses, and only on 3.1.4024.
+            foreach (var pou in new[] { "PRG_NegLd", "PRG_NegLd2" })
+            {
+                var file = Path.Combine(OutDir(), pou + "-warned.plcopen.xml");
+                if (File.Exists(file)) File.Delete(file);
+                var exported = await session.ExportPlcObjectAsync(Root + "^" + pou, file, "probe", ct);
+                var warning = exported.Warnings?.FirstOrDefault(w => w.Contains("network 1: AND input 1", StringComparison.Ordinal));
+                Row(pou, "export warning", exported.Succeeded ? "ok" : "failed: " + exported.Error, "-", "-", warning ?? "none");
+                Assert.True(exported.Succeeded, exported.Error);
+                if (CfcBuilder.LegacyBuild)
+                    Assert.NotNull(warning);
+                else
+                    Assert.Null(warning);
+            }
+
             // (b) What XAE stores for the construct when it imports it from PLCopen.
             await NegationImportsAsync(session, ct);
         });
@@ -147,6 +162,23 @@ public sealed partial class GraphicalProbeE2eTests
             var file = Path.Combine(OutDir(), name + ".import.xml");
             File.WriteAllText(file, PlcOpen.Project(PlcOpen.Program(name, vars, body, extra)));
             var result = await session.ImportPlcObjectAsync(Root, file, "probe", ct);
+            if (name == "PRG_ImpNegLd")
+            {
+                // The 3.1.4024 LD import stores this POU without the negation, so the server refuses it there. On 3.1.4026
+                // the plan lets it through (what the post-check says about the LADDER body it stores is logged).
+                Log($"{name} import: applied={result.Applied} succeeded={result.Succeeded} {result.Error}");
+                if (CfcBuilder.LegacyBuild)
+                {
+                    Assert.False(result.Applied);
+                    Assert.Contains("AND In1", result.Error);
+                    Assert.Contains("Nothing was imported", result.Error);
+                }
+                else
+                {
+                    Assert.True(result.Applied, result.Error);
+                    Assert.False(result.Plan!.Refused);
+                }
+            }
             var read = await session.ReadPlcObjectCodeAsync(Root + "^" + name, ct);
             var stored = read.Succeeded ? read.Implementation : null;
             Save(name + ".stored.xml", stored);

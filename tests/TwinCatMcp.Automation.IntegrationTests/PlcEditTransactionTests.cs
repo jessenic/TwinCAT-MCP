@@ -173,6 +173,81 @@ public sealed class PlcEditTransactionTests
     }
 
     [Fact]
+    public void A_file_whose_name_ends_with_the_object_file_name_is_another_object()
+    {
+        var caller = Pane(@"C:\s\Sol\Plc1\POUs\FB_PRG_Edit.TcPOU(6) : error: 'xIn' is no input of 'fbX'");
+        Assert.False(PlcEditTransaction.BelongsTo(caller, ["PRG_Edit"], @"C:\s\Sol\Plc1\POUs\PRG_Edit.TcPOU"));
+        Assert.False(PlcEditTransaction.BelongsTo(caller, ["PRG_Edit"], @"C:\s\Sol\Plc1\POUs\PRG_Edit.TcPOU", @"C:\s\Sol\Plc1"));
+        // The object's own file still counts, and so does a caller's line that names the object.
+        Assert.True(PlcEditTransaction.BelongsTo(Pane(@"C:\s\Sol\Plc1\POUs\PRG_Edit.TcPOU(6) : error: Identifier 'b' not defined"), ["PRG_Edit"],
+            @"C:\s\Sol\Plc1\POUs\PRG_Edit.TcPOU", @"C:\s\Sol\Plc1"));
+        Assert.True(PlcEditTransaction.BelongsTo(Pane(@"C:\s\Sol\Plc1\POUs\MAIN.TcPOU(3) : error: Identifier 'PRG_Edit' not defined"), ["PRG_Edit"],
+            @"C:\s\Sol\Plc1\POUs\PRG_Edit.TcPOU", @"C:\s\Sol\Plc1"));
+    }
+
+    [Fact]
+    public void A_folder_named_like_the_object_does_not_make_other_errors_belong_to_it()
+    {
+        var line = Pane(@"C:\s\Sol\Sorter\POUs\PRG_Caller.TcPOU(6) : error: Identifier 'bX' not defined");
+        Assert.False(PlcEditTransaction.BelongsTo(line, ["Sorter"], @"C:\s\Sol\Sorter\POUs\Sorter.TcPOU"));
+        Assert.False(PlcEditTransaction.BelongsTo(Pane(@"C:\s\Sol\Plc1\POUs\PRG_Edit.TcPOU(PRG_Edit)(4,5): error : Identifier 'bX' not defined"), ["Other"], null));
+    }
+
+    [Fact]
+    public void A_line_without_a_path_needs_the_whole_file_name()
+    {
+        Assert.True(PlcEditTransaction.BelongsTo(Pane("error: in PRG_Edit.TcPOU: something"), ["Other"], @"C:\s\PRG_Edit.TcPOU"));
+        Assert.False(PlcEditTransaction.BelongsTo(Pane("error: in FB_PRG_Edit.TcPOU: something"), ["Other"], @"C:\s\PRG_Edit.TcPOU"));
+    }
+
+    [Fact]
+    public void An_error_of_a_same_named_object_in_another_plc_project_is_never_the_objects()
+    {
+        var other = Pane(@"C:\s\Sol\Plc2\POUs\MAIN.TcPOU(6) : error: Identifier 'MAIN' not defined");
+        Assert.False(PlcEditTransaction.BelongsTo(other, ["MAIN"], @"C:\s\Sol\Plc1\POUs\MAIN.TcPOU", @"C:\s\Sol\Plc1"));
+        Assert.False(PlcEditTransaction.BelongsTo(new PlcIdeMessage("Error List", "Error", "Identifier 'MAIN' not defined", @"C:\s\Sol\Plc2\POUs\MAIN.TcPOU"),
+            ["MAIN"], @"C:\s\Sol\Plc1\POUs\MAIN.TcPOU", @"C:\s\Sol\Plc1"));
+        Assert.True(PlcEditTransaction.InOtherPlcProject(other, @"C:\s\Sol\Plc1"));
+        Assert.False(PlcEditTransaction.InOtherPlcProject(other, null));
+    }
+
+    [Fact]
+    public void A_build_does_not_roll_back_for_an_old_error_in_another_plc_project()
+    {
+        // The check before the write covered Plc1 only; the build compiled Plc1 and Plc2.
+        var baseline = PlcEditTransaction.RunMessages(Panes(null), Panes("Compile complete -- 0 errors, 0 warnings\r\n"));
+        var built = "------ Build started: Project: Plc1 ------\r\nCompile complete -- 0 errors, 0 warnings\r\n" +
+                    "------ Build started: Project: Plc2 ------\r\n" +
+                    @"C:\s\Sol\Plc2\POUs\MAIN.TcPOU(6) : error: Identifier 'bOld' not defined" + "\r\n" +
+                    "Compile complete -- 1 errors, 0 warnings\r\nBuild complete -- 1 errors, 0 warnings : No download possible\r\n";
+        var run = PlcEditTransaction.RunMessages(Panes(null), Panes(built));
+        var result = PlcEditTransaction.Assess(PlcVerifyMode.Build, false, "a check before the write", baseline, true, run, true, ["MAIN"],
+            @"C:\s\Sol\Plc1\POUs\MAIN.TcPOU", plcProjectDirectory: @"C:\s\Sol\Plc1");
+        Assert.True(result.Passed);
+        Assert.Empty(result.NewErrors);
+        Assert.Contains(result.OtherNewErrors, e => e.Description.Contains("bOld"));
+        Assert.Contains("other PLC projects", result.Note);
+    }
+
+    [Fact]
+    public void The_plc_project_folder_is_the_nearest_folder_with_a_plcproj()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "TwinCatMcp-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var pous = Directory.CreateDirectory(Path.Combine(root, "Plc1", "POUs", "Sub")).FullName;
+            File.WriteAllText(Path.Combine(root, "Plc1", "Plc1.plcproj"), "<Project />");
+            Assert.Equal(Path.Combine(root, "Plc1"), PlcEditTransaction.PlcProjectDirectoryOf(Path.Combine(pous, "MAIN.TcPOU")));
+            Assert.Null(PlcEditTransaction.PlcProjectDirectoryOf(Path.Combine(root, "MAIN.TcPOU")));
+            Assert.Null(PlcEditTransaction.PlcProjectDirectoryOf(null));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Run_messages_take_the_error_list_after_and_the_text_each_pane_gained()
     {
         var before = new PlcIdeMessageSnapshot([], new Dictionary<string, string> { ["Build"] = "x: error : old\n" }, []);

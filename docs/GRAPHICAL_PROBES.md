@@ -663,6 +663,17 @@ assignment), which `add_fb_call` writes when Q has no target. FBD and LD gave th
 - `GraphicalProbeE2eTests.Element_operations_write_build_and_export` checks the LD negation case on 4024 by the stored
   body and the other networks of the export.
 - `NwlBuildRuleTests` pins these rules on the fixtures of both builds.
+- `import_plc_object` refuses, on 3.1.4024 and unknown builds, a POU whose LD body negates a block input fed by
+  another block (the measured loss), a block input fed by a parallel branch, or a block output. The last two are the
+  shapes the 4026 LD export gives this network (the OR box becomes parallel contacts, the AND box a series contact);
+  what the 4024 import does with them was not measured. A negated input fed by one contact or variable is accepted.
+- `export_plc_object` reads the stored bodies of the selection on 3.1.4024 and unknown builds and names each LD
+  box-fed negation in a warning: the file does not hold it as stored.
+- `LdBoxFedNegationTests` and `PlcExportLossTests` pin both on the fixtures and on built bodies.
+- `Negated_box_fed_input_by_build` checks both live. On 3.1.4024.78 (pinned, 32-bit shell) the import of
+  `PRG_ImpNegLd` is refused before XAE is called, and the export of PRG_NegLd and PRG_NegLd2 warns with
+  "network 1: AND input 1". On 3.1.4026.27 the import runs (its post-check then fails because XAE stores LD as
+  `LADDER`, an older rule) and the export has no warning.
 
 | Run after the change | 4026 | 4024 |
 |---|---|---|
@@ -702,3 +713,11 @@ write. After each run the messages are read until a pane gained the summary line
 as it counts, and two reads agree (at most 30 seconds). A run the compiler failed is not complete without an
 error message. If the check before the write never completes, errors of the object go to
 `PossiblyPreExistingErrors` and do not start a rollback; `Passed` is then null and the edit is kept.
+
+Every pane line starts with the full path of the file. The server takes that path: a line belongs to the object when
+its file is the object's file (not a file whose name ends with it), or when the text after the path names the object.
+A line whose file lies in another PLC project never belongs to the object. This matters for `verify=build`: the check
+before the write covers only the object's PLC project, but the build compiles the whole solution.
+`PlcEditTransactionE2eTests.A_build_does_not_call_an_old_error_of_a_same_named_object_in_another_plc_project_new`
+adds Plc2 whose MAIN has an old error and edits Plc1's MAIN with a build. On both builds the Plc2 lines
+(`...\Plc2\POUs\MAIN.TcPOU(5) : error: ...`) go to `OtherNewErrors` with a note, and the edit is kept.

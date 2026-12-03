@@ -80,7 +80,10 @@ public static class PlcOpenImportPlanner
 {
     /// <param name="project">The PLC project's tree. Entries of objects in the way should carry their language.</param>
     /// <param name="allowChildRemoval">Accept that replace deletes children the file does not hold.</param>
-    public static PlcImportPlan Plan(PlcOpenManifest manifest, PlcTreeSnapshot project, string onConflict, string? xaeVersion, bool allowChildRemoval = false)
+    /// <param name="ruleBuild">The build the FBD/LD rules go by (the remote manager's version or a pinned project, see
+    /// <see cref="TwinCatBuilds"/>); null when it is not known, and the rules then take the safe side.</param>
+    public static PlcImportPlan Plan(PlcOpenManifest manifest, PlcTreeSnapshot project, string onConflict, string? xaeVersion, bool allowChildRemoval = false,
+        int? ruleBuild = null)
     {
         var mode = PlcOpenConflictModes.Normalize(onConflict);
         var refusals = new List<string>();
@@ -161,6 +164,22 @@ public static class PlcOpenImportPlanner
                 continue;
             }
             items.Add(new PlcImportItem(o.Kind, o.Name, landing, o.Language, o.Children, mode, atPath.RelativePath, atPath.Kind, conflict, ObjectId: o.ObjectId, StBodies: o.StBodies));
+        }
+
+        // A negation on a box input that another box feeds, in LD: the 3.1.4024 LD import stores the POU without it, and the
+        // POU then builds as different logic (docs/GRAPHICAL_PROBES.md, section 14.1).
+        if (!TwinCatBuilds.Is4026OrLater(ruleBuild))
+        {
+            foreach (var o in manifest.Objects.Where(o => o.LdBoxFedNegations is { Count: > 0 }))
+            {
+                if (items.FirstOrDefault(i => string.Equals(i.Name, o.Name, StringComparison.OrdinalIgnoreCase)) is not { Action: "create" or "replace" or "rename" })
+                    continue;
+                refusals.Add($"{o.Kind} '{o.Name}': its LD body negates a box input fed by another box or a parallel branch, or a box output " +
+                             $"({string.Join(", ", o.LdBoxFedNegations!.Take(10))}{(o.LdBoxFedNegations!.Count > 10 ? " ..." : "")}). TwinCAT 3.1.4024 imports a " +
+                             "negated input fed by a box as NWL without the negation (measured; the other shapes were not measured), so the POU could build as " +
+                             $"different logic. The build is {TwinCatBuilds.Describe(ruleBuild)}. Import a file without these negations and set them " +
+                             "afterwards with edit_plc_network_elements (set_pin_modifier), or move the object with its native file (import_plc_source_files).");
+            }
         }
 
         // Library references: a reference that exists already is a conflict no probe covered.

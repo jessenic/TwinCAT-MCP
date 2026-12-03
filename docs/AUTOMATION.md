@@ -356,6 +356,11 @@ the export, and the target is not touched. Then the temporary file is moved to t
 The result holds the manifest (objects, children, languages, folders, hash).
 Objects without a plain-text declaration are a warning by name; `requirePlainText=true`
 makes them an error. TwinCAT 4024 writes no plain-text declarations.
+On TwinCAT 3.1.4024, and when the build is not known, the server also reads the stored
+FBD/LD bodies of the selection. Each LD negation on a box input that another box feeds is
+named in a warning: the 3.1.4024 LD export drops it or moves it to another pin (measured,
+section 14.1 of GRAPHICAL_PROBES.md), so importing the file gives different logic. Move
+such objects with their native files instead.
 `dryRun=true` runs the checks and returns `Succeeded=true` with what it would write in
 `Detail`.
 
@@ -377,7 +382,10 @@ library references). `dryRun=true` returns the plan and changes nothing.
   import is refused unless `allowChildRemoval=true`. On 4024 XAE gives the object a new GUID
   and keeps old bodies, so replace is refused there.
 
-A name that exists in another folder is always refused. `targetFolder` puts the objects in
+A name that exists in another folder is always refused. On TwinCAT 3.1.4024, and when the
+build is not known, a POU whose LD body negates a box input fed by another box or by a
+parallel branch, or negates a box output, is refused: that import stores a box-fed negation
+as NWL without it, and the POU builds as different logic (measured). `targetFolder` puts the objects in
 a folder of the PLC project: the server rewrites the file's project structure in a copy.
 Variables with `%I` or `%Q` addresses in a replaced object are listed as a warning. XAE
 keeps their links by symbol name.
@@ -677,9 +685,13 @@ declaration of the same call; the operations are checked against that declaratio
 4. Both parts are read back (`DeclarationHash`, `ImplementationHash`).
 5. `verify=check` runs CheckAllObjects before the writes (the baseline) and after them.
    `verify=build` runs CheckAllObjects before the writes (the baseline) and builds after
-   them. A check and a build give the same compiler lines (measured on 4024 and 4026).
-   `Verification.NewErrors` lists the new errors that belong to the object: its file, or
-   its name in the message. `OtherNewErrors` lists new errors elsewhere. Errors are
+   them. A check and a build give the same compiler lines for one PLC project (measured on
+   4024 and 4026). `Verification.NewErrors` lists the new errors that belong to the object:
+   its file (the full path the line starts with, not a file name inside it), or its name in
+   the message text after that path. A message from another PLC project never belongs to
+   the object. `OtherNewErrors` lists new errors elsewhere. The check covers only the
+   object's PLC project and the build covers the solution, so with `verify=build` old errors
+   of other PLC projects show up in `OtherNewErrors`, with a note. Errors are
    compared without line numbers, because an edit moves them. Both the Error List and the
    output panes are read: the Error List of an XAE started by automation can stay empty.
    CheckAllObjects and the build write their compiler lines to the Build pane (measured on

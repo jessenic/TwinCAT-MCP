@@ -18,9 +18,12 @@ namespace TwinCatMcp.Source;
 /// <param name="ChildrenWithoutPlainText">Methods and properties whose declaration is not in the file as text.</param>
 /// <param name="StBodies">The ST bodies the file holds, by part path below the object ("" for the object, "ActA", "Value^Get").
 /// An import must give back exactly these texts; graphical bodies are converted by the import and cannot be compared.</param>
+/// <param name="LdBoxFedNegations">Negations on a box input fed by another box or a parallel branch, and on box
+/// outputs, in the LD bodies of the object ("AND In1"). TwinCAT 3.1.4024 imports a box-fed one as NWL without the
+/// negation (docs/GRAPHICAL_PROBES.md, section 14.1). See <see cref="TwinCatMcp.Source.LdBoxFedNegations.InPlcOpenLd"/>.</param>
 public sealed record PlcOpenObject(string Kind, string Name, string? Language, string? Folder, IReadOnlyList<string> Children, bool DeclarationAsPlainText,
     string? ObjectId = null, string? Sha256 = null, IReadOnlyList<string>? ChildrenWithoutPlainText = null,
-    [property: JsonIgnore] IReadOnlyDictionary<string, string>? StBodies = null)
+    [property: JsonIgnore] IReadOnlyDictionary<string, string>? StBodies = null, IReadOnlyList<string>? LdBoxFedNegations = null)
 {
     /// <summary>The path relative to the PLC project node where the object is expected to land.</summary>
     public string LandingPath => Folder is { Length: > 0 } f ? f + "^" + Name : Name;
@@ -152,8 +155,9 @@ public sealed record PlcOpenManifest(string Path, long Bytes, string Sha256, IRe
             var plain = data.Any(d => ((string?)d.Attribute("name"))?.EndsWith("/interfaceasplaintext", StringComparison.Ordinal) == true);
             var folder = objectId is not null && folders.TryGetValue(objectId, out var f) && f != "\u0001child" ? f : null;
             var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(element.ToString(SaveOptions.DisableFormatting))));
+            IReadOnlyList<string> negations = kind is "program" or "functionBlock" or "function" ? LdBoxFedNegations.InPlcOpenElement(element) : [];
             objects.Add(new PlcOpenObject(kind, name, LanguageOf(element.Element(ns + "body")), folder, children, plain, objectId, hash,
-                withoutText.Count > 0 ? withoutText : null, stBodies.Count > 0 ? stBodies : null));
+                withoutText.Count > 0 ? withoutText : null, stBodies.Count > 0 ? stBodies : null, negations.Count > 0 ? negations : null));
             if (folder is null && folders.Count > 0)
                 warnings.Add($"{kind} '{name}': the file records no folder for it; it lands in the PLC project root.");
             if (!plain && kind != "globalVars")
