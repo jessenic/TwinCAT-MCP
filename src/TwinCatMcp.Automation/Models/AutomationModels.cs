@@ -73,7 +73,7 @@ public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string
     string? ImplementationLanguage = null, string? ImplementationView = null,
     IReadOnlyList<TwinCatMcp.Source.NwlNetworkInfo>? Networks = null, int? Network = null,
     TwinCatMcp.Source.CodeFileInfo? ImplementationFile = null, TwinCatMcp.Source.CodeFileInfo? DeclarationFile = null, int? ImplementationLength = null,
-    int? NotRenderedCount = null);
+    int? NotRenderedCount = null, TwinCatMcp.Source.GraphicalBodyInfo? Body = null, string? Notice = null);
 
 /// <summary>
 /// Outcome of writing declaration/implementation text through the Automation Interface.

@@ -8,15 +8,19 @@ namespace TwinCatMcp.Source;
 /// <param name="ToFile">Write declaration and implementation to files and return path, size and SHA-256 instead of the text.</param>
 /// <param name="OutputDirectory">Directory for <paramref name="ToFile"/>; null for the temp folder.</param>
 /// <param name="IncludeView">Return the rendered view of a graphical body.</param>
+/// <param name="InlineLargeBody">Return whole-body graphical XML inline even above <see cref="PlcCodeOutput.InlineLimit"/>.</param>
 public sealed record CodeReadOptions(bool IncludeGraphicalXml = false, bool Minify = false, string? Network = null, bool ListNetworks = false,
-    bool ToFile = false, string? OutputDirectory = null, bool IncludeView = true);
+    bool ToFile = false, string? OutputDirectory = null, bool IncludeView = true, bool InlineLargeBody = false);
 
 /// <summary>Code as a tool returns it after <see cref="CodeReadOptions"/> were applied.</summary>
 /// <param name="ImplementationLength">Characters of the implementation as returned or written to the file.</param>
 /// <param name="Network">The 1-based number of the network returned, when one was selected.</param>
 /// <param name="NotRenderedCount">For a graphical body: how many stored values with a meaning the view does not show (listed in its NOT RENDERED footer).</param>
+/// <param name="Body">For a graphical body: hash, sizes and networks of the whole body.</param>
+/// <param name="Notice">Why the XML was not returned inline, and how to get it.</param>
 public sealed record ShapedCode(string? Declaration, string? Implementation, string? ImplementationView, IReadOnlyList<NwlNetworkInfo>? Networks,
-    int? Network, CodeFileInfo? ImplementationFile, CodeFileInfo? DeclarationFile, int? ImplementationLength, int? NotRenderedCount = null);
+    int? Network, CodeFileInfo? ImplementationFile, CodeFileInfo? DeclarationFile, int? ImplementationLength, int? NotRenderedCount = null,
+    GraphicalBodyInfo? Body = null, string? Notice = null);
 
 /// <summary>
 /// Applies the read options shared by the IDE-based and the file-based read tools: graphical XML only on request,
@@ -25,12 +29,20 @@ public sealed record ShapedCode(string? Declaration, string? Implementation, str
 /// </summary>
 public static class PlcCodeOutput
 {
+    /// <summary>
+    /// Whole-body graphical XML longer than this (in the form it would be returned) is not inlined unless asked for:
+    /// the corpus median FBD/LD body is about 27,000 characters minified, the 90th percentile above 100,000.
+    /// </summary>
+    public const int InlineLimit = 50_000;
+
     public static ShapedCode Shape(string objectName, string? declaration, string? implementation, CodeReadOptions options)
     {
         var graphical = GraphicalCodeRenderer.RootTag(implementation) is not null;
         var rendered = graphical ? GraphicalCodeRenderer.RenderView(implementation) : null;
+        var body = graphical ? GraphicalBodyInfo.Of(implementation) : null;
         var text = implementation;
         int? network = null;
+        string? notice = null;
         var returnBody = !graphical || options.IncludeGraphicalXml || options.ToFile;
 
         if (!string.IsNullOrWhiteSpace(options.Network))
@@ -47,6 +59,20 @@ public static class PlcCodeOutput
         else if (graphical && options.Minify && returnBody)
         {
             text = GraphicalXml.Minify(implementation!);
+        }
+
+        // A large whole body inline costs the agent its context and is easily cut by the client; point to the
+        // single-network and file variants instead, unless the caller asked for it anyway.
+        if (graphical && returnBody && network is null && !options.ToFile && !options.InlineLargeBody && text is { Length: > InlineLimit })
+        {
+            notice = $"The body XML has {text.Length} characters{(options.Minify ? " minified" : "")}, more than the inline limit of {InlineLimit}, so Implementation is not returned. " +
+                     (NwlNetworks.IsNwl(implementation)
+                         ? $"Read one network with network='<number>' (Body.Networks lists {body?.NetworkCount} with their sizes), or "
+                         : "") +
+                     (options.Minify || body?.MinifiedChars is not { } m || m > InlineLimit ? "" : $"minifyGraphicalXml=true ({m} characters), or ") +
+                     "toFile=true to get it as a file. inlineLargeBody=true returns it here anyway.";
+            text = null;
+            returnBody = false;
         }
 
         var networks = options.ListNetworks && NwlNetworks.IsNwl(implementation) ? NwlNetworks.List(implementation!) : null;
@@ -67,6 +93,6 @@ public static class PlcCodeOutput
             options.ToFile ? null : declaration,
             options.ToFile ? null : text,
             options.IncludeView ? rendered?.Text : null,
-            networks, network, implementationFile, declarationFile, text?.Length, rendered?.NotRenderedCount);
+            networks, network, implementationFile, declarationFile, text?.Length, rendered?.NotRenderedCount, body, notice);
     }
 }

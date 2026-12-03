@@ -110,7 +110,7 @@ public static class ToolFilePaths
         }
     }
 
-    private static string RequireAbsolute(string path, string parameterName)
+    internal static string RequireAbsolute(string path, string parameterName)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
             throw new ArgumentException($"{parameterName} must be an absolute path.");

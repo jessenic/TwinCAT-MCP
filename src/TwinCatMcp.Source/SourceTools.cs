@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Text.Json;
 using ModelContextProtocol.Server;
 using TwinCatMcp.Safety;
 using TwinCatMcp.Source.Models;
@@ -22,8 +21,6 @@ namespace TwinCatMcp.Source;
 [McpServerToolType]
 public static class SourceTools
 {
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
-
     [McpServerTool, Description("Lists POUs/GVLs/DUTs in the configured PLC project, optionally filtered by a name substring and/or object kind (Pou, Gvl, Dut). " +
         "The index follows the solution opened via OpenXaeProject (else the server's working directory); while an XAE session is open, on-disk files can lag the IDE's unsaved state — prefer GetProjectTree there.")]
     public static string ListPlcObjects(
@@ -47,8 +44,11 @@ public static class SourceTools
         "(networks as statements, S=/R= for set/reset coils, NOT for negated inputs, outputs and coils, CFC as statements in execution order); pass includeGraphicalXml=true for the stored XML. " +
         "A value the view does not show is listed in a closing (* NOT RENDERED: ... *) line with its field and network, and NotRenderedCount counts them; " +
         "edges (R_EDGE/F_EDGE) carry (* meaning unverified *) until confirmed. " +
+        "Every graphical read returns Body: BodyHash (SHA-256 of the canonical form), BodyChars, MinifiedChars, NetworkCount and per network Id, Hash, Chars and Title. " +
         "Large diagrams: minifyGraphicalXml=true drops the layout whitespace (about half the size), toFile=true writes declaration and implementation to files and " +
         "returns path, size and SHA-256, listNetworks=true lists an FBD/LD body's networks and network='3' (number, title or label) returns one network only. " +
+        "Whole-body XML above 50,000 characters is not inlined (Notice says why) unless inlineLargeBody=true. " +
+        "The result is JSON with relaxed escaping: < > & ' appear as they are; only quotes, backslashes and control characters are escaped. " +
         "While an XAE session has the project open, the on-disk file can lag the IDE's unsaved state — prefer ReadPlcObjectCode there.")]
     public static string ReadPouSource(
         PlcProjectIndex index,
@@ -60,13 +60,14 @@ public static class SourceTools
         [Description("FBD/LD only: also return the list of networks (number, title, label, comment, size). Default false.")] bool listNetworks = false,
         [Description("Write Declaration and Implementation (graphical XML included) to new files instead of returning them; the result has ImplementationFile/DeclarationFile with Path, Bytes and Sha256. Default false.")] bool toFile = false,
         [Description("With toFile: absolute path of the directory for the files (created if missing). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
-        [Description("Return ImplementationView for graphical bodies. Default true.")] bool includeView = true)
+        [Description("Return ImplementationView for graphical bodies. Default true.")] bool includeView = true,
+        [Description("Return whole-body graphical XML inline even when it is longer than the inline limit (50,000 characters). Default false: Notice then says how to read it by network or as a file.")] bool inlineLargeBody = false)
     {
         var summary = ResolveSingle(index, nameOrGuid, ParseKind(kind));
         var doc = TcPlcObjectDocument.Load(index.ResolvePath(summary));
         var graphical = doc.GetGraphicalImplementationXml();
         var shaped = PlcCodeOutput.Shape(doc.Name, doc.GetDeclarationText(), graphical ?? doc.GetImplementationText(),
-            new CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView));
+            new CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView, inlineLargeBody));
 
         var source = new PlcObjectSource(
             Name: doc.Name,
@@ -82,7 +83,9 @@ public static class SourceTools
             ImplementationFile: shaped.ImplementationFile,
             DeclarationFile: shaped.DeclarationFile,
             ImplementationLength: shaped.ImplementationLength,
-            NotRenderedCount: shaped.NotRenderedCount);
+            NotRenderedCount: shaped.NotRenderedCount,
+            Body: shaped.Body,
+            Notice: shaped.Notice);
 
         return Serialize(source);
     }
@@ -273,5 +276,5 @@ public static class SourceTools
     private static PlcObjectKind? ParseKind(string? kind) =>
         string.IsNullOrWhiteSpace(kind) ? null : Enum.Parse<PlcObjectKind>(kind, ignoreCase: true);
 
-    private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Json);
+    private static string Serialize<T>(T value) => PlcToolJson.Serialize(value);
 }

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Win32;
 using TwinCatMcp.Automation.Models;
+using TwinCatMcp.Source;
 
 namespace TwinCatMcp.Automation;
 
@@ -570,21 +571,68 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
 
     public Task<AutomationOperationResult> ImportPlcObjectAsync(
         string parentTreePath, string exportFilePath, string safetyReason, CancellationToken ct) =>
+        ImportPlcObjectAsync(parentTreePath, exportFilePath, dryRun: false, safetyReason, ct);
+
+    /// <summary>
+    /// PLCopen import. The file is read first (strict encoding, PLCopen root, what it holds) and a file that is not a
+    /// PLCopen file is refused before XAE sees it. A dry run stops there and returns what would land where, with the
+    /// objects that exist already at a landing path; it changes nothing.
+    /// </summary>
+    public Task<AutomationOperationResult> ImportPlcObjectAsync(
+        string parentTreePath, string exportFilePath, bool dryRun, string safetyReason, CancellationToken ct) =>
         RunAsync(() =>
         {
+            PlcOpenManifest manifest;
+            string projectPath;
+            try
+            {
+                (projectPath, _) = SplitPlcProjectPath(parentTreePath);
+                manifest = PlcOpenManifest.Read(exportFilePath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                return new AutomationOperationResult(Applied: false, Succeeded: false, $"{ex.Message} Nothing was imported.", safetyReason, Detail: null);
+            }
+
+            var warnings = manifest.Warnings.ToList();
+            var objects = string.Join(", ", manifest.Objects.Select(o => $"{o.Kind} {o.LandingPath}{(o.Language is { } l ? $" ({l})" : "")}" +
+                                                                          (o.Children.Count > 0 ? $" with {string.Join(", ", o.Children)}" : "")));
+            if (dryRun)
+            {
+                try
+                {
+                    var sysManager = GetOrCreateSysManager();
+                    ComInvoke(sysManager, "LookupTreeItem", projectPath);
+                    foreach (var o in manifest.Objects)
+                    {
+                        if (TryLookup(sysManager, $"{projectPath}^{o.LandingPath}"))
+                            warnings.Add($"'{projectPath}^{o.LandingPath}' exists already. What PlcOpenImport does on a name conflict (error, rename or replace) is not verified; " +
+                                         "delete or rename the existing object first if it is to be replaced.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return new AutomationOperationResult(Applied: false, Succeeded: false, $"The PLC project '{projectPath}' could not be resolved: {ex.Message}", safetyReason,
+                        Detail: null, warnings);
+                }
+                return new AutomationOperationResult(Applied: false, Succeeded: true, Error: null, safetyReason,
+                    $"Would import '{manifest.Path}' ({manifest.Bytes} bytes, SHA-256 {manifest.Sha256}) into PLC project '{projectPath}': {objects}.",
+                    warnings.Count > 0 ? warnings : null);
+            }
+
             try
             {
                 // PLCopen XML import on the nested IEC project (see ExportPlcObjectAsync for why the
                 // PLCopen route). ITcPlcIECProject::PlcOpenImport(bstrFile, options, bstrSelection,
-                // bSubTree): options 0 = none (a name conflict fails instead of silently renaming),
+                // bSubTree): options 0 = none (assumed to fail on a name conflict; not verified),
                 // empty selection = everything in the file, bSubTree true = keep folder structure —
                 // imported objects land at the paths recorded in the file, relative to the project root.
-                var (projectPath, _) = SplitPlcProjectPath(parentTreePath);
                 var iecProject = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", projectPath)!;
-                ComInvoke(iecProject, "PlcOpenImport", exportFilePath, 0, "", true);
-                NoteTreeChange($"imported {Path.GetFileName(exportFilePath)} into {projectPath}");
+                ComInvoke(iecProject, "PlcOpenImport", manifest.Path, 0, "", true);
+                NoteTreeChange($"imported {Path.GetFileName(manifest.Path)} into {projectPath}");
                 return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason,
-                    $"Imported '{exportFilePath}' into PLC project '{projectPath}' (objects land at the paths recorded in the file).");
+                    $"Imported '{manifest.Path}' into PLC project '{projectPath}' (objects land at the paths recorded in the file): {objects}. Run SaveProject to keep it.",
+                    warnings.Count > 0 ? warnings : null);
             }
             catch (Exception ex)
             {
@@ -594,8 +642,37 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
 
     public Task<AutomationOperationResult> ExportPlcObjectAsync(
         string treePath, string exportFilePath, string safetyReason, CancellationToken ct) =>
+        ExportPlcObjectAsync(treePath, exportFilePath, overwrite: false, dryRun: false, safetyReason, ct);
+
+    /// <summary>
+    /// PLCopen export. Before XAE is called: the tree path resolves, none of its segments holds '.' or ';' (the
+    /// selection syntax), and the target is not a TwinCAT file, not inside a PLC project folder of the open solution
+    /// and not an existing file unless <paramref name="overwrite"/>. A dry run stops there and says what it would do.
+    /// </summary>
+    public Task<AutomationOperationResult> ExportPlcObjectAsync(
+        string treePath, string exportFilePath, bool overwrite, bool dryRun, string safetyReason, CancellationToken ct) =>
         RunAsync(() =>
         {
+            string projectPath, selection, target, kind;
+            bool exists;
+            try
+            {
+                (projectPath, var relativePath) = SplitPlcProjectPath(treePath);
+                selection = PlcOpenSelection.FromRelativePath(relativePath);
+                (target, exists) = PlcExportTarget.Check(exportFilePath, OpenPlcProjectDirectories(), overwrite);
+                var item = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", treePath)!;
+                kind = DescribeItem(item);
+            }
+            catch (Exception ex)
+            {
+                return new AutomationOperationResult(Applied: false, Succeeded: false, $"{ex.Message} Nothing was exported.", safetyReason, Detail: null);
+            }
+
+            var what = selection.Length == 0 ? "the whole PLC project" : $"'{treePath}' ({kind}, selection '{selection}')";
+            if (dryRun)
+                return new AutomationOperationResult(Applied: false, Succeeded: true, Error: null, safetyReason,
+                    $"Would export {what} to '{target}'{(exists ? ", replacing the existing file (overwrite=true)" : "")}.");
+
             try
             {
                 // PLC objects (POUs/GVLs/DUTs/folders) export as PLCopen XML via the nested IEC
@@ -604,16 +681,52 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
                 // ("doesn't specify a zip archive", observed on TwinCAT.XAE.Automation.17.0).
                 // The selection is the item's path relative to the PLC project root in DOT notation
                 // (e.g. "MyFolder.FB_Sample"), not the caret notation tree paths use.
-                var (projectPath, relativePath) = SplitPlcProjectPath(treePath);
                 var iecProject = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", projectPath)!;
-                ComInvoke(iecProject, "PlcOpenExport", exportFilePath, relativePath.Replace('^', '.'));
-                return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason, $"Exported '{treePath}' to '{exportFilePath}' (PLCopen XML).");
+                var before = exists ? File.GetLastWriteTimeUtc(target) : (DateTime?)null;
+                ComInvoke(iecProject, "PlcOpenExport", target, selection);
+                var file = new FileInfo(target);
+                if (!file.Exists || file.Length == 0 || (before is { } b && file.LastWriteTimeUtc == b))
+                    return new AutomationOperationResult(Applied: true, Succeeded: false,
+                        $"XAE reported no error, but '{target}' {(file.Exists ? file.Length == 0 ? "is empty" : "was not rewritten" : "was not created")}.", safetyReason, Detail: null);
+                return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason,
+                    $"Exported {what} to '{target}' (PLCopen XML, {file.Length} bytes).");
             }
             catch (Exception ex)
             {
                 return new AutomationOperationResult(Applied: true, Succeeded: false, ex.Message, safetyReason, Detail: null);
             }
         });
+
+    /// <summary>The PLC project folders of the open solution; empty when no solution is open or it cannot be read.</summary>
+    private IReadOnlyList<string> OpenPlcProjectDirectories()
+    {
+        if (_openProjectPath is null)
+            return [];
+        try
+        {
+            var directories = PlcSourceScope.Directories(_openProjectPath);
+            // PlcSourceScope falls back to the solution folder when it finds no PLC project; that folder is not a PLC project folder.
+            return directories.Count == 1 && string.Equals(directories[0], Path.GetDirectoryName(Path.GetFullPath(_openProjectPath)), StringComparison.OrdinalIgnoreCase)
+                ? []
+                : directories;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
+        }
+    }
+
+    private static bool TryLookup(object sysManager, string treePath)
+    {
+        try
+        {
+            return ComInvoke(sysManager, "LookupTreeItem", treePath) is not null;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Splits a PLC tree path into the nested IEC project node and the item path relative to it.

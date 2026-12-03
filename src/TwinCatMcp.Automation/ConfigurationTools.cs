@@ -3,6 +3,7 @@ using System.Text.Json;
 using ModelContextProtocol.Server;
 using TwinCatMcp.Automation.Models;
 using TwinCatMcp.Safety;
+using TwinCatMcp.Source;
 
 namespace TwinCatMcp.Automation;
 
@@ -137,9 +138,63 @@ public static class ConfigurationTools
     public static Task<string> RemovePlcReference(XaeShellSession session, SafetyGate safety, string plcName, string libraryName, string version = "", string company = "", bool dryRun = false, CancellationToken cancellationToken = default)
         => Mutate(safety, "RemovePlcReference", plcName + ":" + libraryName, dryRun, () => session.ChangePlcReferenceAsync(plcName, libraryName, version, company, null, true, cancellationToken));
 
-    [McpServerTool, Description("Imports native .TcPOU/.TcGVL/.TcDUT files into an existing nested PLC project or folder using CreateChild subtype 58. Validates all files before importing; no PLCopen conversion. Save and build afterwards. Audited; dryRun checks policy only.")]
-    public static Task<string> ImportPlcSourceFiles(XaeShellSession session, SafetyGate safety, string parentTreePath, string[] filePaths, bool dryRun = false, CancellationToken cancellationToken = default)
-        => Mutate(safety, "ImportPlcSourceFiles", parentTreePath, dryRun, () => session.ImportPlcFilesAsync(parentTreePath, filePaths, cancellationToken));
+    [McpServerTool, Description("Imports native .TcPOU/.TcGVL/.TcDUT (and .TcIO, .TcVIS, ...) files into an existing nested PLC project or folder using CreateChild subtype 58; no PLCopen conversion. " +
+        "Every file is checked first, also in a dry run: strict UTF-8, a TcPlcObject root whose object element fits the extension, Name equal to the file name, an Id, " +
+        "no Name or Id twice in the batch, no object of that name in the target folder, no Id already used in the solution's PLC files (file index), and FBD/LD and CFC bodies " +
+        "that pass the format rules of write_plc_object_implementation. If any file fails, nothing is imported; Value.Files lists the problems and warnings per file. " +
+        "dryRun=true returns that check with Succeeded=true when the import would be started. Save and build afterwards. Audited.")]
+    public static async Task<string> ImportPlcSourceFiles(XaeShellSession session, SafetyGate safety, PlcProjectIndex index, string parentTreePath, string[] filePaths, bool dryRun = false,
+        [Description("Report FBD/LD/CFC bodies that break a format rule as warnings and import them anyway. Default false.")] bool allowGraphicalRuleViolations = false,
+        CancellationToken cancellationToken = default)
+    {
+        var decision = safety.CheckAutomationOperation("ImportPlcSourceFiles", parentTreePath);
+        var (known, notes) = await KnownObjectsAsync(session, index, parentTreePath, cancellationToken);
+        var report = NativeImportCheck.Check(filePaths ?? [], known, allowGraphicalRuleViolations);
+        var check = new { report.Passed, report.Files, Notes = notes };
+        if (dryRun)
+            return JsonSerializer.Serialize(new ConfigurationOperationResult(false, decision.IsAllowed && report.Passed, true, decision.Reason, check, report.Error));
+        if (!decision.IsAllowed)
+            return JsonSerializer.Serialize(new ConfigurationOperationResult(false, false, false, decision.Reason, null, null));
+        if (!report.Passed)
+            return JsonSerializer.Serialize(new ConfigurationOperationResult(false, false, false, decision.Reason, check, report.Error + ". Nothing was imported."));
+        var paths = report.Files.Select(f => f.Path).ToArray();
+        return await Mutate(safety, "ImportPlcSourceFiles", parentTreePath, false, async () => new { Imported = await session.ImportPlcFilesAsync(parentTreePath, paths, cancellationToken), check.Files },
+            denial: decision);
+    }
+
+    /// <summary>
+    /// The objects an import could collide with: the children of the target folder in XAE (a name there is a certain
+    /// conflict) and the objects of the file index (names are reported, Ids refused). Either source may be unavailable.
+    /// </summary>
+    private static async Task<(IReadOnlyCollection<KnownPlcObject> Known, IReadOnlyList<string> Notes)> KnownObjectsAsync(
+        XaeShellSession session, PlcProjectIndex index, string parentTreePath, CancellationToken cancellationToken)
+    {
+        var known = new List<KnownPlcObject>();
+        var notes = new List<string>();
+        try
+        {
+            var parent = await session.GetProjectTreeAsync(parentTreePath, 1, cancellationToken);
+            if (parent is null)
+                notes.Add($"The target folder '{parentTreePath}' could not be listed in XAE; names were not compared with it.");
+            else
+                known.AddRange(parent.Children.Select(c => new KnownPlcObject(c.Name, null, $"'{c.TreePath}'", SameFolder: true)));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            notes.Add($"The target folder '{parentTreePath}' could not be listed in XAE ({ex.Message}); names were not compared with it.");
+        }
+        try
+        {
+            var objects = index.All();
+            known.AddRange(objects.Select(o => new KnownPlcObject(o.Name, o.Guid, $"file {o.RelativePath}", SameFolder: false)));
+            notes.Add($"Names and Ids were compared with {objects.Count} object(s) of the file index under '{index.ProjectRoot}'.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            notes.Add($"The file index could not be read ({ex.Message}); Ids were not compared with the project.");
+        }
+        return (known, notes);
+    }
 
     [McpServerTool, Description("Adds a referenced task and program call under the nested PLC project. The real-time TIRT task must already exist; create_realtime_task with withImage=false first. Save and build afterwards. Audited; dryRun checks policy only.")]
     public static Task<string> AddPlcTask(XaeShellSession session, SafetyGate safety, string plcName, string taskName, string programName, bool dryRun = false, CancellationToken cancellationToken = default)

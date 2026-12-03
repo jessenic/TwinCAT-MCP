@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Text.Json;
 using ModelContextProtocol.Server;
 using TwinCatMcp.Automation.Models;
 using TwinCatMcp.Safety;
@@ -23,8 +22,6 @@ namespace TwinCatMcp.Automation;
 [McpServerToolType]
 public static class AutomationTools
 {
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
-
     [McpServerTool, Description("Lists accessible running 32-bit (TcXaeShell.DTE.15.0) and 64-bit (TcXaeShell.DTE.17.0) XAE Shell instances, " +
         "including instanceId, process ID, bitness and open solution path. Does not launch an IDE. Windows only; use the same Windows user and elevation as the IDE.")]
     public static async Task<string> ListXaeShellInstances(XaeShellSession session, CancellationToken cancellationToken = default)
@@ -250,7 +247,10 @@ public static class AutomationTools
         "LARGE DIAGRAMS (a small FBD action is 60-200 kB of XML): minifyGraphicalXml=true drops the layout whitespace (about half the size; it writes back " +
         "unchanged); toFile=true writes declaration and implementation to files and returns path, size and SHA-256 instead of the text " +
         "(write back with newImplementationTextFile); listNetworks=true lists an FBD/LD body's networks; network='3' (number, title or label) returns " +
-        "only that network's XML and view, to be changed with EditPlcObjectNetwork.")]
+        "only that network's XML and view, to be changed with EditPlcObjectNetwork. " +
+        "Every graphical read returns Body: BodyHash (SHA-256 of the canonical form), BodyChars, MinifiedChars, NetworkCount and per network Id, Hash, Chars and Title. " +
+        "Whole-body XML above 50,000 characters is not inlined: Implementation is null and Notice points to network=, minifyGraphicalXml or toFile; inlineLargeBody=true returns it anyway. " +
+        "The result is JSON with relaxed escaping: < > & ' appear as they are; only quotes, backslashes and control characters are escaped.")]
     public static async Task<string> ReadPlcObjectCode(
         XaeShellSession session,
         [Description("Tree path of the object, as reported by GetProjectTree, e.g. 'TIPC^MyPlcProject^MyPlcProject Project^POUs^FB_Sample'.")] string treePath,
@@ -261,13 +261,14 @@ public static class AutomationTools
         [Description("Write Declaration and Implementation (graphical XML included) to new files instead of returning them; the result has ImplementationFile/DeclarationFile with Path, Bytes and Sha256. Default false.")] bool toFile = false,
         [Description("With toFile: absolute local path of the directory for the files (created if missing; not a TwinCAT/Windows system folder, no network or \\\\?\\ path). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
         [Description("Return ImplementationView for graphical bodies. Default true; set false to save output when only the XML is needed.")] bool includeView = true,
+        [Description("Return whole-body graphical XML inline even when it is longer than the inline limit (50,000 characters). Default false: Notice then says how to read it by network or as a file.")] bool inlineLargeBody = false,
         CancellationToken cancellationToken = default)
     {
         var result = await session.ReadPlcObjectCodeAsync(treePath, cancellationToken);
         if (!result.Succeeded)
             return Serialize(result);
         var shaped = TwinCatMcp.Source.PlcCodeOutput.Shape(treePath.Split('^')[^1], result.Declaration, result.Implementation,
-            new TwinCatMcp.Source.CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView));
+            new TwinCatMcp.Source.CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView, inlineLargeBody));
         return Serialize(result with
         {
             Declaration = shaped.Declaration,
@@ -279,6 +280,8 @@ public static class AutomationTools
             DeclarationFile = shaped.DeclarationFile,
             ImplementationLength = shaped.ImplementationLength,
             NotRenderedCount = shaped.NotRenderedCount,
+            Body = shaped.Body,
+            Notice = shaped.Notice,
         });
     }
 
@@ -298,6 +301,10 @@ public static class AutomationTools
         "In the inserted or changed networks the server repairs list typing, Ids and demux VarIds already used elsewhere, BranchCounter, and TypeList entries; Repairs lists each change. " +
         "A write that removes something is refused unless allowRemoval equals the count: a dropped network, or fewer boxes, operands or box inputs in a network " +
         "(CFC: fewer elements or connections). A dry run returns Removals (by network and operand name) and RemovalCount. ";
+
+    private const string EscapingNote =
+        "Escaping: pass graphical XML exactly as it was read. In the JSON arguments only quotes, backslashes and control characters are escaped (as JSON requires); " +
+        "inside the XML, values keep their XML escapes (&lt; &gt; &amp; &quot;). Do not escape the XML a second time. ";
 
     [McpServerTool, Description("Replaces the declaration block (e.g. 'FUNCTION_BLOCK ...' header plus VAR sections) of a PLC object through " +
         "the open XAE session's Automation Interface — the change lands in the IDE's project, exactly as if typed in the editor. " +
@@ -335,12 +342,16 @@ public static class AutomationTools
         "Graphical bodies (FBD/LD/SFC/CFC): write the edited XML from ReadPlcObjectCode(includeGraphicalXml=true) — same storage format only " +
         "(FBD and LD share NWL; DefaultViewMode picks the editor view). ST text never replaces a diagram; malformed XML is refused. Minified XML is accepted " +
         "(it is given line breaks before it goes to XAE, which would otherwise alter empty values). For large diagrams pass newImplementationTextFile " +
-        "(e.g. the file from ReadPlcObjectCode toFile=true, edited) or change one network with EditPlcObjectNetwork. " +
+        "(e.g. the file from ReadPlcObjectCode toFile=true, edited) or change one network with EditPlcObjectNetwork. " + EscapingNote +
         "A graphical write makes XAE reload the whole POU file from disk; the tool saves pending text of that file first, compares every other " +
         "member (actions, methods, properties) before and after, writes back text that reverted and fails if something could not be put back. " +
         GraphicalChecksNote +
+        "Write status by language: FBD and LD are checked as above. CFC is checked for Ids, connections, box texts and removals; the meaning of execution order " +
+        "and of some element kinds is not yet confirmed, so build after a CFC write. SFC can only be written back unchanged (identity write); a changed SFC body is refused. " +
         "If the object's file cannot be determined, a graphical write is refused (the other members of the POU could not be protected). " +
-        "To create graphical logic from scratch, PLCopen XML via ImportPlcObject is an alternative (it lands at the path recorded in the file). " +
+        "The write changes the IDE's project only: run SaveProject to put it on disk. " +
+        "PLCopen XML (ImportPlcObject) is the route for new objects and for moving objects between projects, not for editing an existing diagram: " +
+        "the import converts the diagram and may change Ids and layout. " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log.")]
     public static async Task<string> WritePlcObjectImplementation(
         XaeShellSession session,
@@ -369,7 +380,8 @@ public static class AutomationTools
         "NetworkItems list) and pass it back here; the rest of the body is kept as it is. The write goes through the same verified path as " +
         "WritePlcObjectImplementation (read-back comparison, file check, protection of the POU's other members, format rules, removal guard) and returns the same result fields; " +
         "the body from before the edit is saved to a file (PreviousTextFile) instead of being returned, also for a dry run and when the write could not be verified. " +
-        "A network read with minifyGraphicalXml=true can be passed as it is. " +
+        "A network read with minifyGraphicalXml=true can be passed as it is. " + EscapingNote +
+        "The edit changes the IDE's project only: run SaveProject to put it on disk. " +
         "A network copied from another one may keep its Ids: the server gives Ids and demux VarIds that are used elsewhere in the body new values and lists that in Repairs. " +
         "replace refuses a network with fewer boxes, operands or box inputs than before unless allowRemoval equals RemovalCount from a dry run; delete removes the named network " +
         "(its content is listed in Warnings) and nothing else. " +
@@ -486,39 +498,47 @@ public static class AutomationTools
         return Serialize(await session.DeletePlcObjectAsync(treePath, decision.Reason, cancellationToken));
     }
 
-    [McpServerTool, Description("Imports a previously-exported PLCopen XML file into the PLC project — the supported way " +
-        "to bring an object in from another project with correct registration. Imported objects land at the paths recorded " +
-        "in the file (relative to the PLC project root), not under the given parent. Not gated by the safety toggles — recorded to the audit log.")]
+    [McpServerTool, Description("Imports a PLCopen XML file into the PLC project. PLCopen is the route for NEW objects and for moving objects " +
+        "between projects, not for editing an existing diagram: the import converts graphical bodies and may change Ids and layout; edit an existing " +
+        "body with WritePlcObjectImplementation or EditPlcObjectNetwork. Imported objects land at the paths recorded in the file (relative to the PLC " +
+        "project root), not under the given parent. The file is read first: it must be strict UTF-8 (or UTF-16 with BOM), well-formed and a PLCopen " +
+        "<project>; otherwise nothing is imported. dryRun=true reads the file, resolves the PLC project and returns Succeeded=true with what would " +
+        "land where (Detail) and, in Warnings, objects that exist already at a landing path and declarations stored without their text. What XAE does " +
+        "on a name conflict is not verified. Run SaveProject afterwards. Not gated by the safety toggles — recorded to the audit log.")]
     public static async Task<string> ImportPlcObject(
         XaeShellSession session,
         SafetyGate safety,
         [Description("Tree path identifying the target PLC project (any path inside it works), e.g. 'TIPC^MyPlcProject^MyPlcProject Project'.")] string parentTreePath,
-        [Description("Full path to the PLCopen XML file to import (from a previous ExportPlcObject).")] string exportFilePath,
-        [Description("If true, evaluate the safety decision and report it without importing anything. Default false.")] bool dryRun = false,
+        [Description("Absolute path of the PLCopen XML file to import (from a previous ExportPlcObject).")] string exportFilePath,
+        [Description("If true, check the file and the target and report what would be imported, without importing anything. Default false.")] bool dryRun = false,
         CancellationToken cancellationToken = default)
     {
-        var decision = safety.CheckAutomationOperation("ImportPlcObject");
-        if (!decision.IsAllowed || dryRun)
+        var decision = safety.CheckAutomationOperation("ImportPlcObject", $"{parentTreePath} <- {exportFilePath}");
+        if (!dryRun && !decision.IsAllowed)
             return Serialize(new AutomationOperationResult(Applied: false, Succeeded: false, Error: null, decision.Reason, Detail: null));
 
-        return Serialize(await session.ImportPlcObjectAsync(parentTreePath, exportFilePath, decision.Reason, cancellationToken));
+        return Serialize(await session.ImportPlcObjectAsync(parentTreePath, exportFilePath, dryRun, decision.Reason, cancellationToken));
     }
 
     [McpServerTool, Description("Exports a PLC object (POU/GVL/DUT/folder) from the project tree to a PLCopen XML file on disk — the supported " +
-        "way to move an object to another project. Not gated by the safety toggles — recorded to the audit log (it writes to disk, like a source edit).")]
+        "way to move an object to another project. The target must be an absolute local path outside the PLC project folders, without a TwinCAT " +
+        "file extension (.TcPOU, .plcproj, ...); an existing file is refused unless overwrite=true. Tree path segments containing '.' or ';' are refused, " +
+        "because the PLCopen selection uses them as separators. dryRun=true resolves the object, checks the target and returns Succeeded=true with what " +
+        "would be written (Detail). Not gated by the safety toggles — recorded to the audit log (it writes to disk, like a source edit).")]
     public static async Task<string> ExportPlcObject(
         XaeShellSession session,
         SafetyGate safety,
         [Description("Tree path of the object to export, as reported by GetProjectTree.")] string treePath,
-        [Description("Full path to write the PLCopen XML export to (conventionally '.xml').")] string exportFilePath,
-        [Description("If true, evaluate the safety decision and report it without exporting anything. Default false.")] bool dryRun = false,
+        [Description("Absolute path of the PLCopen XML file to write (conventionally '.xml').")] string exportFilePath,
+        [Description("If true, check the object and the target and report what would be exported, without writing anything. Default false.")] bool dryRun = false,
+        [Description("Replace the file if it exists. Default false: an existing file is refused.")] bool overwrite = false,
         CancellationToken cancellationToken = default)
     {
-        var decision = safety.CheckAutomationOperation("ExportPlcObject");
-        if (!decision.IsAllowed || dryRun)
+        var decision = safety.CheckAutomationOperation("ExportPlcObject", $"{treePath} -> {exportFilePath}");
+        if (!dryRun && !decision.IsAllowed)
             return Serialize(new AutomationOperationResult(Applied: false, Succeeded: false, Error: null, decision.Reason, Detail: null));
 
-        return Serialize(await session.ExportPlcObjectAsync(treePath, exportFilePath, decision.Reason, cancellationToken));
+        return Serialize(await session.ExportPlcObjectAsync(treePath, exportFilePath, overwrite, dryRun, decision.Reason, cancellationToken));
     }
 
     private static async Task<string> GuardedBuildOperation(
@@ -538,5 +558,6 @@ public static class AutomationTools
         return Serialize(new { Applied = true, decision.Reason, Result = result });
     }
 
-    private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Json);
+    // Relaxed escaping: graphical XML is returned without six-character unicode escapes (see PlcToolJson).
+    private static string Serialize<T>(T value) => TwinCatMcp.Source.PlcToolJson.Serialize(value);
 }

@@ -70,11 +70,14 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
   `write_plc_object_implementation`, or change one FBD/LD network with
   `edit_plc_object_network` (see below). Only the same storage format is accepted (FBD and LD
   are both `NWL`; `DefaultViewMode` picks the editor view); ST text never replaces a
-  diagram, and malformed XML is refused. PLCopen XML through `import_plc_object` is the
-  standard alternative for new logic; it lands at the path recorded in the file.
+  diagram, and malformed XML is refused. An SFC body can only be written back unchanged.
+- **New objects and transfers**: PLCopen XML through `import_plc_object` is the route for
+  new objects and for moving objects between projects. It is not the route for editing an
+  existing diagram: the import converts graphical bodies and may change Ids and layout.
 
-The view is for reading only; the XML stays authoritative. It was rendered without error
-for about 400 real FBD, LD and CFC bodies from project repositories.
+The view is for reading only; the XML stays authoritative. The renderer was run on about
+400 real FBD, LD and CFC bodies from project repositories and rendered them without error.
+That shows it does not fail on them; it does not show that every view is right.
 
 What the view shows:
 
@@ -110,6 +113,30 @@ of the test bodies one by one and checks that the view or the footer changes.
 
 A large FBD/LD body is hundreds of kilobytes of XML, about half of it indentation.
 
+Every graphical read (`read_plc_object_code`, `read_pou_source`) returns `Body`:
+
+| Field | Meaning |
+|---|---|
+| `BodyHash` | SHA-256 of the canonical form: layout, field order, list typing and line ends do not change it |
+| `BodyChars` | Characters of the body as stored |
+| `MinifiedChars` | Characters with `minifyGraphicalXml=true` |
+| `NetworkCount` | FBD/LD: number of networks (null for CFC and SFC) |
+| `Networks` | FBD/LD: per network `Index`, `Id`, `Hash` (first 16 hex digits of the SHA-256 of its canonical form), `Chars`, `Title` |
+
+`Body` is the whole body also when one network was selected. Whole-body XML longer than
+50,000 characters (in the form it would be returned, minified or not) is not inlined:
+`Implementation` is null and `Notice` names the ways to get it: one network with
+`network=`, `minifyGraphicalXml=true` when that is short enough, or `toFile=true`.
+`inlineLargeBody=true` returns it anyway.
+
+JSON escaping: the PLC code tools write their results with relaxed escaping. `<`, `>`, `&`
+and `'` appear as they are; only quotes, backslashes and control characters are escaped, as
+JSON requires. Graphical XML in a result is about 1.1 times its own length (with the
+default escaping it was 1.5 to 2 times). The result is still valid JSON, and the MCP
+transport escapes it again inside its own message. When writing, pass the XML exactly as it
+was read: in the JSON arguments only quotes, backslashes and control characters are
+escaped; values inside the XML keep their XML escapes (`&lt;`, `&amp;`, ...).
+
 | Need | Parameter (`read_plc_object_code`, `read_pou_source`) |
 |---|---|
 | Smaller XML | `minifyGraphicalXml=true`: no whitespace between elements; values are untouched. It can be written back as it is, also as one network inside a body that is not minified (before a write every element without line breaks gets them, because XAE re-indents such parts and would alter empty values) |
@@ -140,7 +167,10 @@ cannot be replaced this way.
 
 Every graphical write (`write_plc_object_implementation` with an FBD, LD or CFC body, and
 `edit_plc_object_network`) is checked against the rules TwinCAT's own bodies follow, before
-anything is written. SFC bodies pass through unchecked.
+anything is written. SFC bodies have no rules yet: no SFC sample has been checked, so a
+lost step, transition or embedded action would not be noticed. Until there are rules, a
+write of an SFC body is refused unless it is the same model as the stored body (an
+identity write). Change an SFC in XAE.
 
 - FBD/LD: the archive structure and the object types, the fields each type stores, value
   formats, list typing (`cet` on a list of one type, `t` on every item of a mixed list), the
@@ -174,7 +204,59 @@ the removal is intended; a dry run reports both. A network deleted with
 `allowRemoval`. The file-based `write_pou_implementation` takes ST bodies only.
 
 Edit XML that XAE produced rather than composing boxes from nothing; use PLCopen import for
-new logic.
+new objects, not to replace an existing diagram.
+
+Status by language:
+
+| Language | Write |
+|---|---|
+| FBD, LD | Rules, repairs and removal guard as above; single networks with `edit_plc_object_network` |
+| CFC | Ids, connections, box texts, `TypeList` and removal guard. What XAE means by execution order and by some element kinds is not confirmed yet; build after a write |
+| SFC | Identity writes only |
+
+A write changes the IDE's project. Run `save_project` to put it on disk.
+
+### PLCopen import and export, native import
+
+`export_plc_object` checks before XAE is called:
+
+- The tree path resolves, and no segment below the PLC project node contains `.` or `;`.
+  The PLCopen selection separates levels with `.` and selections with `;`, so such a
+  segment would select another object.
+- The target is an absolute local path, not in a system folder, without a TwinCAT file
+  extension (`.TcPOU`, `.TcGVL`, `.plcproj`, `.tsproj`, `.sln`, ...), and not inside a PLC
+  project folder of the open solution.
+- An existing file is refused unless `overwrite=true`.
+
+After the export the file must exist, be non-empty and (when it was replaced) be newer.
+`dryRun=true` runs these checks and returns `Succeeded=true` with what it would write in
+`Detail`.
+
+`import_plc_object` reads the file first: strict UTF-8 (or UTF-16 with a byte order mark),
+well-formed, root `<project>` in the PLCopen TC6 namespace. A file that fails is refused and
+XAE is not called. `Detail` lists each object with its landing path (from the file's project
+structure), language and children. `Warnings` name objects without a folder (they land in
+the project root) and declarations stored only as PLCopen variables (their comments and
+pragmas are not in the file). `dryRun=true` also resolves the PLC project, looks up each
+landing path and warns about objects that exist already, and returns `Succeeded=true`. What
+XAE does on a name conflict (error, rename or replace) is not verified.
+
+`import_plc_source_files` checks every file, also in a dry run, before anything is imported:
+
+- strict UTF-8 (an ANSI file would get damaged characters);
+- well-formed XML with a `TcPlcObject` root;
+- the object element fits the extension (`.TcPOU` holds `POU`, `.TcGVL` `GVL`, `.TcDUT`
+  `DUT`, `.TcIO` `Itf`, `.TcVIS` `Visu`, ...);
+- `Name` equals the file name (a difference in letter case is a warning), and `Id` is a GUID;
+- no name and no Id (of the object or of a method, action, property or transition) twice in
+  the batch;
+- no object of that name in the target folder (read from XAE), and no Id already used by an
+  object of the file index. A name found elsewhere in the file index is a warning;
+- FBD/LD and CFC bodies pass the format rules the write tools enforce.
+  `allowGraphicalRuleViolations=true` turns those findings into warnings.
+
+If one file fails, nothing is imported. `Value.Files` lists the problems and warnings per
+file, and `Value.Notes` says which sources were compared.
 
 ### Verified writes
 
@@ -677,6 +759,9 @@ Every mutation is audited with its operation and target. The TwinCAT HMI tools h
 
 An allowed dry run returns `Succeeded=true`, `Applied=false`. It checks policy only;
 it does not validate arguments, paths, installed components or IDE availability.
+`import_plc_source_files` is the exception: its dry run also checks the files (see
+[PLCopen import and export, native import](#plcopen-import-and-export-native-import)) and
+returns `Succeeded=false` with the problems when one fails.
 A blocked call returns `Succeeded=false`, `Applied=false` without invoking COM.
 Cancellation propagates as cancellation; a COM call already executing cannot be
 interrupted safely and may have changed the project.
