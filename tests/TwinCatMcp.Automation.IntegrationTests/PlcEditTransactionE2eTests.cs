@@ -35,6 +35,20 @@ public sealed class PlcEditTransactionE2eTests : IAsyncLifetime
             DteProgId = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROGID"),
             PlcBackupRoot = Path.Combine(_scratch, "backups"),
         }), NullLogger<XaeShellSession>.Instance);
+        // The raw messages XAE showed at each moment, so a run documents the Error List shape of its build.
+        _session.MessagesReadForTests = (moment, snapshot) =>
+        {
+            _output.WriteLine($"[{DateTime.Now:HH:mm:ss.fff} {moment}] Error List: {snapshot.ErrorList.Count} item(s); panes: " +
+                              string.Join(", ", snapshot.Panes.Select(p => $"'{p.Key}' {p.Value.Length} chars")));
+            if (Environment.GetEnvironmentVariable("TWINCAT_E2E_PANE_TAIL") == "1")
+                foreach (var (pane, text) in snapshot.Panes)
+                    _output.WriteLine($"  tail of '{pane}': {text[Math.Max(0, text.Length - 400)..].Replace("\r", "").Replace("\n", " / ")}");
+            foreach (var e in snapshot.ErrorList)
+                _output.WriteLine($"  {JsonSerializer.Serialize(e)}");
+            foreach (var (pane, text) in snapshot.Panes)
+                foreach (var line in PlcEditTransaction.ErrorLines(text))
+                    _output.WriteLine($"  pane '{pane}': {line}");
+        };
         return Task.CompletedTask;
     }
 
@@ -196,6 +210,7 @@ public sealed class PlcEditTransactionE2eTests : IAsyncLifetime
             Assert.DoesNotContain(bad.Verification.NewErrors, e => e.Description.Contains("bMissing", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(bad.Verification.OtherNewErrors, e => e.Description.Contains("bMissing", StringComparison.OrdinalIgnoreCase));
             Assert.False(bad.Verification.Saved);
+            Assert.Null(bad.Verification.PossiblyPreExistingErrors);
             Assert.True(bad.RolledBack);
             Assert.All(bad.Rollback!, p => Assert.Equal("Restored", p.State));
             Assert.False(bad.ObjectBlocked);
@@ -230,6 +245,7 @@ public sealed class PlcEditTransactionE2eTests : IAsyncLifetime
             Log("build with an error", built);
             Assert.True(built.Verification!.Ran);
             Assert.True(built.Verification.Saved);
+            Assert.Equal("a check before the write", built.Verification.Baseline);
             Assert.Contains(built.Verification.NewErrors, e => e.Description.Contains("bAlsoUndeclared", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(built.Verification.NewErrors, e => e.Description.Contains("bMissing", StringComparison.OrdinalIgnoreCase));
             Assert.True(built.RolledBack);

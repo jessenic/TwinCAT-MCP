@@ -183,6 +183,161 @@ public sealed class PlcEditTransactionTests
         Assert.Equal(2, PlcEditTransaction.StandingMessages(after).Count(m => m.Source == "Build"));
     }
 
+    // ---- Error List and output pane shapes measured on 4024.78 and 4026.27 (docs/GRAPHICAL_PROBES.md, section 14) ----
+    // The Error List of an automation-launched XAE stayed empty on both builds; every message came from the Build pane.
+    // CheckAllObjects appends to the Build pane; a build clears it first. 4026 lines carry an error code, 4024 lines do not.
+
+    private const string Edit = @"C:\s\Scratch\Plc1\POUs\PRG_Edit.TcPOU";
+    private const string Other = @"C:\s\Scratch\Plc1\POUs\PRG_Other.TcPOU";
+
+    private static string Line(string file, int line, string code, string text) => $"{file}({line}) : error: {code}{text}\r\n";
+
+    private static string OtherErrors(string code1, string code2)
+        => Line(Other, 6, code1, "Cannot convert type 'Unknown type: 'bMissing'' to type 'BOOL'") + Line(Other, 6, code2, "Identifier 'bMissing' not defined");
+
+    private static string EditErrors(string code1, string code2, string code3, string name, string expression)
+        => Line(Edit, 8, code1, $"Cannot convert type 'Unknown type: '{expression}'' to type 'BOOL'") +
+           Line(Edit, 8, code2, $"Unknown type: '{name}'") + Line(Edit, 8, code3, $"Identifier '{name}' not defined");
+
+    private static string Check4024(string errors, int count) => errors + $"Compile complete -- {count} errors, 0 warnings\r\n";
+
+    private static PlcIdeMessageSnapshot Panes(string? build, string twinCat = "")
+    {
+        var panes = new Dictionary<string, string> { ["TwinCAT"] = twinCat };
+        if (build is not null)
+            panes["Build"] = build;
+        return new PlcIdeMessageSnapshot([], panes, []);
+    }
+
+    private static readonly string[] Names = ["PRG_Edit"];
+
+    [Fact]
+    public void On_4024_the_check_output_arrives_after_the_call_and_the_run_is_complete_only_with_its_summary()
+    {
+        var before = Panes(null);
+        // Read right after CheckAllObjects returned false: no Build pane yet (4024).
+        Assert.False(PlcEditTransaction.RunComplete(before, Panes(null), verdict: false));
+        // The error lines without the summary line: still coming.
+        Assert.False(PlcEditTransaction.RunComplete(before, Panes(OtherErrors("", "")), verdict: false));
+        // A summary that counts more errors than the lines that arrived: still coming.
+        Assert.False(PlcEditTransaction.RunComplete(before, Panes(Line(Other, 6, "", "Identifier 'bMissing' not defined") + "Compile complete -- 2 errors, 0 warnings\r\n"), verdict: false));
+        // A few seconds later: the lines and the summary.
+        Assert.True(PlcEditTransaction.RunComplete(before, Panes(Check4024(OtherErrors("", ""), 2)), verdict: false));
+        // A check that passed needs no output.
+        Assert.True(PlcEditTransaction.RunComplete(before, Panes(null), verdict: true));
+        // An interactive XAE fills the Error List instead.
+        Assert.True(PlcEditTransaction.RunComplete(before,
+            new PlcIdeMessageSnapshot([new BuildErrorInfo("Error", "Identifier 'bMissing' not defined", "Plc1", Other, 6)], new Dictionary<string, string>(), []), verdict: false));
+    }
+
+    [Fact]
+    public void On_4024_an_old_error_elsewhere_is_not_new_when_the_baseline_waited_for_its_messages()
+    {
+        // The baseline check: the pane gained PRG_Other's two errors.
+        var baselineBefore = Panes(null);
+        var baselineAfter = Panes(Check4024(OtherErrors("", ""), 2));
+        Assert.True(PlcEditTransaction.RunComplete(baselineBefore, baselineAfter, false));
+        var baseline = PlcEditTransaction.RunMessages(baselineBefore, baselineAfter);
+
+        // The check after the write appends to the same pane.
+        var runAfter = Panes(baselineAfter.Panes["Build"] + Check4024(OtherErrors("", "") + EditErrors("", "", "", "bUndeclared", "(bExtra AND bUndeclared)"), 5));
+        Assert.True(PlcEditTransaction.RunComplete(baselineAfter, runAfter, false));
+        var run = PlcEditTransaction.RunMessages(baselineAfter, runAfter);
+
+        var result = PlcEditTransaction.Assess(PlcVerifyMode.Check, false, "a check before the write", baseline, true, run, true, Names, Edit);
+        Assert.False(result.Passed);
+        Assert.Equal(3, result.NewErrors.Count);
+        Assert.All(result.NewErrors, e => Assert.Contains("bUndeclared", e.Description));
+        Assert.Empty(result.OtherNewErrors);
+        Assert.Null(result.PossiblyPreExistingErrors);
+    }
+
+    [Fact]
+    public void An_incomplete_baseline_makes_errors_of_the_object_possibly_old_and_starts_no_rollback()
+    {
+        // The defect measured on 4024: the baseline read saw nothing, and the late output of the baseline check
+        // was in the pane delta of the check after the write.
+        var baselineBefore = Panes(null);
+        var baselineAfter = Panes(null);
+        Assert.False(PlcEditTransaction.RunComplete(baselineBefore, baselineAfter, false));
+        var baseline = PlcEditTransaction.RunMessages(baselineBefore, baselineAfter);
+        Assert.Empty(baseline);
+
+        var runAfter = Panes(Check4024(OtherErrors("", ""), 2) + Check4024(OtherErrors("", "") + EditErrors("", "", "", "bUndeclared", "(bExtra AND bUndeclared)"), 5));
+        var run = PlcEditTransaction.RunMessages(baselineAfter, runAfter);
+
+        var result = PlcEditTransaction.Assess(PlcVerifyMode.Check, false, "a check before the write", baseline, false, run, true, Names, Edit);
+        Assert.Empty(result.NewErrors);
+        Assert.Null(result.Passed);
+        Assert.Equal(3, result.PossiblyPreExistingErrors!.Count);
+        Assert.Contains("may be old", result.Note);
+        // PRG_Other's errors are not of the object; the note says they may be old too.
+        Assert.All(result.OtherNewErrors, e => Assert.Contains("bMissing", e.Description));
+    }
+
+    [Fact]
+    public void On_4026_lines_carry_an_error_code_and_the_old_error_elsewhere_is_not_new()
+    {
+        var baselineBefore = Panes(null);
+        var baselineAfter = Panes(OtherErrors("C0032: ", "C0046: ") + "Compile complete -- 2 errors, 0 warnings\r\n");
+        Assert.True(PlcEditTransaction.RunComplete(baselineBefore, baselineAfter, false));
+        var baseline = PlcEditTransaction.RunMessages(baselineBefore, baselineAfter);
+        var runAfter = Panes(baselineAfter.Panes["Build"] + OtherErrors("C0032: ", "C0046: ") +
+                             EditErrors("C0032: ", "C0077: ", "C0046: ", "bUndeclared", "(bExtra AND bUndeclared)") + "Compile complete -- 5 errors, 0 warnings\r\n");
+        var run = PlcEditTransaction.RunMessages(baselineAfter, runAfter);
+        var result = PlcEditTransaction.Assess(PlcVerifyMode.Check, false, "a check before the write", baseline, true, run,
+            PlcEditTransaction.RunComplete(baselineAfter, runAfter, false), Names, Edit);
+        Assert.False(result.Passed);
+        Assert.Equal(3, result.NewErrors.Count);
+        Assert.Empty(result.OtherNewErrors);
+    }
+
+    [Theory]
+    [InlineData("", "", "", "Build complete -- 5 errors, 0 warnings : no download possible!", "Error: The operation could not be completed. Unspecified error")]
+    [InlineData("C0032: ", "C0077: ", "C0046: ", "Build complete -- 5 errors, 0 warnings : No download possible", "Error: Unspecified error. (Exception from HRESULT: 0x80004005 (E_FAIL))")]
+    public void A_build_is_compared_with_a_check_before_the_write(string c1, string c2, string c3, string summary, string projectError)
+    {
+        var codeA = c1;
+        var codeB = c3;
+        var baselineBefore = Panes(null);
+        var baselineAfter = Panes(OtherErrors(codeA, codeB) + "Compile complete -- 2 errors, 0 warnings\r\n");
+        var baseline = PlcEditTransaction.RunMessages(baselineBefore, baselineAfter);
+
+        // The build clears the Build pane, compiles, and the TwinCAT project build adds an error line of its own.
+        var built = "------ Build started: Project: Plc1, Configuration: Debug TwinCAT RT (x64) ------\r\n" +
+                    EditErrors(c1, c2, c3, "bAlsoUndeclared", "(bA AND bAlsoUndeclared)") + OtherErrors(codeA, codeB) +
+                    "Compile complete -- 5 errors, 0 warnings\r\n" + summary + "\r\n" +
+                    "------ Build started: Project: Scratch, Configuration: Release TwinCAT RT (x64) ------\r\n" + projectError + "\r\n" +
+                    "========== Build: 0 succeeded or up-to-date, 2 failed, 0 skipped ==========\r\n";
+        var runAfter = Panes(built, "WRN | 'TwinCAT XAE': Project 'Plc1' build for platform 'TwinCAT RT (x64)' failed.\r\n");
+        Assert.True(PlcEditTransaction.RunComplete(baselineAfter, runAfter, false));
+        var run = PlcEditTransaction.RunMessages(baselineAfter, runAfter);
+        var result = PlcEditTransaction.Assess(PlcVerifyMode.Build, false, "a check before the write", baseline, true, run, true, Names, Edit);
+        Assert.False(result.Passed);
+        Assert.True(result.Saved);
+        Assert.Equal(3, result.NewErrors.Count);
+        Assert.All(result.NewErrors, e => Assert.Contains("bAlsoUndeclared", e.Description));
+        Assert.DoesNotContain(result.OtherNewErrors, e => e.Description.Contains("bMissing"));
+        Assert.Single(result.OtherNewErrors);
+        Assert.StartsWith("Error:", result.OtherNewErrors[0].Description);
+    }
+
+    [Fact]
+    public void A_failed_run_without_all_its_messages_is_not_called_passed()
+    {
+        var before = Panes("");
+        var result = PlcEditTransaction.Assess(PlcVerifyMode.Check, false, "a check before the write", [], true,
+            PlcEditTransaction.RunMessages(before, Panes(null)), false, Names, Edit);
+        Assert.Null(result.Passed);
+        Assert.Contains("no messages", result.Note);
+        Assert.Empty(result.NewErrors);
+
+        // A run that passed with no messages passes.
+        var passed = PlcEditTransaction.Assess(PlcVerifyMode.Check, true, "a check before the write", [], true, [], true, Names, Edit);
+        Assert.True(passed.Passed);
+        Assert.Null(passed.Note);
+    }
+
     [Fact]
     public void The_persistence_note_says_a_build_saved_before_the_rollback()
     {

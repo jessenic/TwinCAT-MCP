@@ -20,8 +20,20 @@ public sealed partial class XaeShellSession
     /// <summary>Test hook: true for a step name ("implementation", "restore-declaration", "restore-implementation") makes that step fail before it calls XAE.</summary>
     internal Func<string, bool>? FailEditStepForTests { get; set; }
 
+    /// <summary>Test hook: sees every message snapshot edit_plc_object reads, with the moment it was read.</summary>
+    internal Action<string, PlcIdeMessageSnapshot>? MessagesReadForTests { get; set; }
+
+    private PlcIdeMessageSnapshot Observed(string moment, PlcIdeMessageSnapshot snapshot)
+    {
+        MessagesReadForTests?.Invoke(moment, snapshot);
+        return snapshot;
+    }
+
+    /// <summary>The time between two reads of the messages after a check or build.</summary>
+    internal static int MessageSettleMilliseconds { get; set; } = 500;
+
     /// <summary>How long a check or build may take to fill the Error List and the output panes after it returns.</summary>
-    internal static int MessageSettleMilliseconds { get; set; } = 1000;
+    internal static int MessageDeadlineMilliseconds { get; set; } = 30000;
 
     /// <summary>The refusal for a write to <paramref name="treePath"/> (or to a part of a blocked object), or null.</summary>
     internal string? BlockedReason(string treePath)
@@ -166,19 +178,21 @@ public sealed partial class XaeShellSession
             var objectNames = new List<string> { location?.Names[0] ?? treePath.Split('^')[^1] };
             IReadOnlyList<PlcIdeMessage>? baseline = null;
             string? baselineKind = null;
+            var baselineComplete = true;
             var problems = new List<string>();
-            if (request.Verify == PlcVerifyMode.Check)
+            if (request.Verify != PlcVerifyMode.None)
             {
+                // Both modes compare with a check before the write: the messages XAE happened to show before (an old
+                // build, or nothing) would make the object's old errors look new. A check and a build give the same
+                // compiler lines (measured on 4024 and 4026).
                 progress.Step = "the check before the write";
-                var beforeRun = ReadPlcMessages(problems);
-                RunCheckAllObjects(treePath);
-                baseline = PlcEditTransaction.RunMessages(beforeRun, SettledMessages(problems));
+                var beforeRun = Observed("baseline: before the check", ReadPlcMessages(problems));
+                var baselineVerdict = RunCheckAllObjects(treePath);
+                var (afterRun, complete) = SettledMessages(beforeRun, baselineVerdict, problems);
+                Observed($"baseline: after the check (verdict {baselineVerdict}, complete {complete})", afterRun);
+                baseline = PlcEditTransaction.RunMessages(beforeRun, afterRun);
+                baselineComplete = complete;
                 baselineKind = "a check before the write";
-            }
-            else if (request.Verify == PlcVerifyMode.Build)
-            {
-                baseline = PlcEditTransaction.StandingMessages(ReadPlcMessages(problems));
-                baselineKind = "the messages XAE showed before the write";
             }
 
             // ---- 3. one backup of the object and all its parts ----
@@ -255,7 +269,7 @@ public sealed partial class XaeShellSession
                 else
                 {
                     progress.Step = request.Verify == PlcVerifyMode.Build ? "the build" : "the check";
-                    verification = Verify(treePath, request.Verify, baseline!, baselineKind!, objectNames, location?.FilePath, problems);
+                    verification = Verify(treePath, request.Verify, baseline!, baselineKind!, baselineComplete, objectNames, location?.FilePath, problems);
                 }
             }
             var newErrors = verification?.NewErrors.Count ?? 0;
@@ -331,6 +345,12 @@ public sealed partial class XaeShellSession
                     .Where(p => p.Item1 is { Succeeded: false }).Select(p => $"{p.Item2}: {p.Item1!.Error}")));
             if (!writeFailed && dialog is null && verification is { Ran: false, Note: { } notRun })
                 errors.Add(notRun + " The edit was kept; run check_plc_objects or build_project before relying on it.");
+            if (verification is { Ran: true, Passed: null } unsure)
+                errors.Add($"The {Mode(request.Verify)} could not tell whether the edit added errors to the object. {unsure.Note} " +
+                           (unsure.PossiblyPreExistingErrors is { Count: > 0 } old
+                               ? $"Errors of the object that may be old: {string.Join(" | ", old.Take(5).Select(e => e.Description))}{(old.Count > 5 ? " ..." : "")}. "
+                               : "") +
+                           "The edit was kept; look at the object's errors in XAE or run check_plc_objects before relying on it.");
             if (newErrors > 0)
                 errors.Add($"The {Mode(request.Verify)} found {newErrors} new error(s) in the object: " +
                            string.Join(" | ", verification!.NewErrors.Take(5).Select(e => e.Description)) + (newErrors > 5 ? " ..." : ""));
@@ -342,7 +362,7 @@ public sealed partial class XaeShellSession
                         : "The edit was rolled back: both parts hold the text from before.");
             else if (!request.RollbackOnError && (writeFailed || newErrors > 0))
                 errors.Add($"rollbackOnError=false: the object keeps what was written. The text from before is in '{backup}'.");
-            if (verification is { Ran: true, CompilerVerdict: false } && newErrors == 0)
+            if (verification is { Ran: true, Passed: true, CompilerVerdict: false })
                 warnings.Add($"The {Mode(request.Verify)} reported errors, but none of the new ones belongs to the object" +
                              (verification.OtherNewErrors.Count > 0 ? $" ({verification.OtherNewErrors.Count} new error(s) elsewhere, see Verification.OtherNewErrors)." : "."));
 
@@ -361,7 +381,8 @@ public sealed partial class XaeShellSession
             var succeeded = errors.Count == 0 && (save is null || save.Succeeded);
             var outcome = dialog is not null ? "blocked by a dialog"
                 : rolledBack ? objectBlocked ? "rollback incomplete" : "rolled back"
-                : succeeded ? "verified" : writeFailed ? "write failed" : newErrors > 0 ? "new errors kept" : "not saved";
+                : succeeded ? "verified" : writeFailed ? "write failed" : newErrors > 0 ? "new errors kept"
+                : verification is { Passed: null } ? "kept, not verified" : "not saved";
             BackupStore.Complete(backup, implementationHash ?? declarationHash, outcome);
 
             return new PlcEditResult(Applied: changed, succeeded, DryRun: false, treePath, safetyReason,
@@ -462,12 +483,11 @@ public sealed partial class XaeShellSession
 
     // ---- verification ---------------------------------------------------------------------------------------
 
-    private PlcEditVerification Verify(string treePath, PlcVerifyMode mode, IReadOnlyList<PlcIdeMessage> baseline, string baselineKind,
+    private PlcEditVerification Verify(string treePath, PlcVerifyMode mode, IReadOnlyList<PlcIdeMessage> baseline, string baselineKind, bool baselineComplete,
         IReadOnlyList<string> objectNames, string? objectFile, List<string> problems)
     {
-        var beforeRun = ReadPlcMessages(problems);
+        var beforeRun = Observed($"verify: before the {Mode(mode)}", ReadPlcMessages(problems));
         bool? verdict;
-        string? note = null;
         try
         {
             if (mode == PlcVerifyMode.Check)
@@ -481,12 +501,10 @@ public sealed partial class XaeShellSession
             return new PlcEditVerification(Mode(mode), Ran: false, Passed: null, CompilerVerdict: null, baselineKind, [], [],
                 Saved: mode == PlcVerifyMode.Build, $"The {Mode(mode)} could not run: {UnwrapComMessage(ex)}", problems.Count > 0 ? problems.Distinct().ToList() : null);
         }
-        var run = PlcEditTransaction.RunMessages(beforeRun, SettledMessages(problems));
-        var (mine, other) = PlcEditTransaction.NewErrors(baseline, run, objectNames, objectFile);
-        if (verdict == false && run.Count == 0)
-            note = $"The {Mode(mode)} reported errors, but XAE showed no messages to compare (the Error List of an automation-launched XAE can stay empty).";
-        return new PlcEditVerification(Mode(mode), Ran: true, Passed: mine.Count == 0, verdict, baselineKind, mine, other,
-            Saved: mode == PlcVerifyMode.Build, note, problems.Count > 0 ? problems.Distinct().ToList() : null);
+        var (afterRun, complete) = SettledMessages(beforeRun, verdict, problems);
+        Observed($"verify: after the {Mode(mode)} (verdict {verdict}, complete {complete})", afterRun);
+        var run = PlcEditTransaction.RunMessages(beforeRun, afterRun);
+        return PlcEditTransaction.Assess(mode, verdict, baselineKind, baseline, baselineComplete, run, complete, objectNames, objectFile, problems);
     }
 
     /// <summary>CheckAllObjects on the PLC project the object belongs to. It compiles without saving (measured).</summary>
@@ -496,21 +514,31 @@ public sealed partial class XaeShellSession
         return WithItem(projectPath, item => Convert.ToBoolean(CCall(item, "Plc.CheckAllObjects")));
     }
 
-    /// <summary>Reads the messages until two reads in a row show the same number of error lines (at most five extra reads).</summary>
-    private PlcIdeMessageSnapshot SettledMessages(List<string> problems)
+    /// <summary>
+    /// Reads the messages of a run until they are complete (<see cref="PlcEditTransaction.RunComplete"/>) and two reads
+    /// in a row are the same, or until <see cref="MessageDeadlineMilliseconds"/> passed. On 4024 the output of
+    /// CheckAllObjects reaches the Build pane after the call returned (measured), so a fixed wait is not enough.
+    /// </summary>
+    private (PlcIdeMessageSnapshot Snapshot, bool Complete) SettledMessages(PlcIdeMessageSnapshot beforeRun, bool? verdict, List<string> problems)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         var current = ReadPlcMessages(problems);
-        for (var attempt = 0; attempt < 5; attempt++)
+        while (true)
         {
+            var complete = PlcEditTransaction.RunComplete(beforeRun, current, verdict);
+            if (clock.ElapsedMilliseconds >= MessageDeadlineMilliseconds)
+                return (current, complete);
+            // Nothing readable at all: waiting does not help.
+            if (current.Panes.Count == 0 && current.ErrorList.Count == 0 && problems.Count > 0)
+                return (current, complete);
             Thread.Sleep(MessageSettleMilliseconds);
             var next = ReadPlcMessages(problems);
-            if (Count(next) == Count(current))
-                return next;
+            if (complete && Size(next) == Size(current))
+                return (next, true);
             current = next;
         }
-        return current;
 
-        static int Count(PlcIdeMessageSnapshot s) => s.ErrorList.Count + s.Panes.Values.Sum(t => PlcEditTransaction.ErrorLines(t).Count);
+        static long Size(PlcIdeMessageSnapshot s) => s.ErrorList.Count + s.Panes.Values.Sum(t => (long)t.Length);
     }
 
     /// <summary>The Error List and the text of every output pane. A part that cannot be read goes to <paramref name="problems"/>.</summary>
