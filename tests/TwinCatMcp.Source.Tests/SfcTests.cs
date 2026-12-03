@@ -205,6 +205,33 @@ public sealed class SfcModelAndViewTests
 
     [Theory]
     [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void Root_segment_attributes_xae_adds_on_a_reload_are_rendered(string build)
+    {
+        // XAE added Name, Comment and Exclude to the root segment of a chart after a reload (live acceptance, both builds).
+        static string Attribute(string guid, string type, string value, string def, int id) =>
+            $"""<o><v n="AttributeId">{guid}</v><o n="Value" t="{type}"><v n="Value">"{value}"</v><v n="DefaultValue">"{def}"</v></o><v n="Id">{id}L</v><v n="IdParent">ROOT</v></o>""";
+        string WithRoot(string name, string comment, string exclude) => BodyEdit.Apply(Sfc.Fixture(build, "sfc-step-transition-jump"), r =>
+        {
+            var root = r.Descendants("o").First(o => (string?)o.Attribute("n") == "Root");
+            var rootId = root.Elements("v").First(v => (string?)v.Attribute("n") == "Id").Value;
+            var list = XElement.Parse("<l2 n=\"Attributes\" cet=\"SFCAttribute\">" +
+                Attribute("{38391c6d-6d4a-42f8-8ee7-9f45e5adafa8}", "StringValue", name, "", 990001) +
+                Attribute("{7d894980-aeea-405c-a0f6-e2b26429c58f}", "StringValue", comment, "", 990002) +
+                Attribute("{01580b27-6378-448b-8ecb-0e4b795b58d6}", "BoolValue", exclude, "FALSE", 990003) + "</l2>");
+            foreach (var parent in list.Descendants("v").Where(v => v.Value == "ROOT"))
+                parent.Value = rootId;
+            root.Elements("o").First(o => (string?)o.Attribute("n") == "ElementList").AddAfterSelf(list);
+        });
+
+        var plain = GraphicalCodeRenderer.Render(Sfc.Fixture(build, "sfc-step-transition-jump"))!;
+        Assert.Equal(plain, GraphicalCodeRenderer.Render(WithRoot("", "", "FALSE")));
+        var shown = GraphicalCodeRenderer.Render(WithRoot("Chart1", "a note", "TRUE"))!;
+        Assert.Contains("(* chart: name Chart1, comment a note, Exclude = TRUE *)", shown);
+        Assert.DoesNotContain("NOT RENDERED", shown);
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
     public void Embedded_bodies_render_with_their_own_language(string build)
     {
         var fbd = File.ReadAllText(Path.Combine(Sfc.Folder, build, "fbd-jump-label-return-eneno.xml"));
@@ -617,6 +644,27 @@ public sealed class SfcEditorTests
         var result = Apply(body, new SfcOperation("sfc_set_transition", Step: "Init", Condition: "bA AND fbT.Q"));
         Assert.Equal("  TRANSITION bA AND fbT.Q", Sfc.Outline(result.Body)[1]);
         Assert.Throws<ArgumentException>(() => SfcEditor.Apply(body, [new SfcOperation("sfc_set_transition", Step: "Init", Condition: "  ")]));
+    }
+
+    [Theory]
+    [MemberData(nameof(Sfc.Builds), MemberType = typeof(Sfc))]
+    public void Set_transition_keeps_the_variable_name_of_a_new_chart(string build)
+    {
+        // A chart XAE creates stores the transition's variable name ("Init__to__Init"); the condition is still the Name.
+        var body = BodyEdit.Apply(Sfc.Fixture(build, "sfc-step-transition-jump"), r =>
+            Sfc.Named(r, "SFCTransition", "bA").Elements("n").First(n => (string?)n.Attribute("n") == "VariableName")
+                .ReplaceWith(XElement.Parse("""<v n="VariableName">"Init__to__Run"</v>""")));
+        var result = Apply(body, new SfcOperation("sfc_set_transition", Step: "Init", Condition: "bC"));
+        Assert.Equal("  TRANSITION bC", Sfc.Outline(result.Body)[1]);
+        Assert.Contains("""<v n="VariableName">"Init__to__Run"</v>""", result.Body);
+
+        // An embedded transition body still holds the condition: refused.
+        var embedded = BodyEdit.Apply(body, r =>
+            Sfc.Named(r, "SFCTransition", "bA").Elements("n").First(n => (string?)n.Attribute("n") == "EmbeddedTransition")
+                .ReplaceWith(XElement.Parse("""<o n="EmbeddedTransition" t="EmbeddedBody"><v n="Text">"bA"</v></o>""")));
+        var refused = Assert.Throws<ArgumentException>(() => SfcEditor.Apply(embedded, [new SfcOperation("sfc_set_transition", Step: "Init", Condition: "bC")]));
+        Assert.Contains("EmbeddedTransition", refused.Message);
+        Assert.DoesNotContain("VariableName", refused.Message);
     }
 
     [Theory]

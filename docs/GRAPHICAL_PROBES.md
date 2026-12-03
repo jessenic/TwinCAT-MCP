@@ -410,6 +410,15 @@ A step also has the embedded action fields (null in the fixtures), their propert
 `ElementList` with its action associations. A transition has `VariableName`, `EmbeddedTransition` (null) and
 its property list (empty). A branch has an `ElementList` with its segments.
 
+**What XAE adds on a reload.** Seen in the live acceptance on both builds. When XAE reloads an SFC POU (a
+declaration write, a new action), it fills `VariableName` of each transition that has none, as
+`<step>__to__<step>`, and may give the root segment the attributes Name, Comment and Exclude (empty, FALSE). A
+new chart's transition gets `Init__to__Init` this way. `VariableName` only names the transition's variable: the
+condition stays in Name. A changed Name with `VariableName` kept was stored, built and exported as the new
+condition, so `sfc_set_transition` changes such a transition. `edit_plc_object` writes the declaration first; when
+XAE stores the implementation anew in that step, the implementation is written on the body XAE stored, with a
+warning, instead of failing as a conflict.
+
 **Attributes.** Each is an object with `AttributeId` (`{guid}`), `Value`, `Id` and `IdParent`. `Value` is a
 `StringValue`, `BoolValue` or `EnumValue` with `Value` and `DefaultValue`, both strings in double quotes. An
 `EnumValue` also has `TemplateGuid` and a null `BaseType`. Booleans are `"TRUE"` and `"FALSE"`, enums a number

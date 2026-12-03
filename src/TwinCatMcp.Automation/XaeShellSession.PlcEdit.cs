@@ -128,6 +128,8 @@ public sealed partial class XaeShellSession
                 ConfirmedRemovals = request.ConfirmedRemovals,
                 ExpectedHash = request.ExpectedImplementationHash,
                 Precondition = request.ImplementationPrecondition,
+                // The implementation is checked against the declaration it will have: the new one is written first.
+                DeclarationForChecks = request.Declaration,
             };
             var declarationCheck = request.Declaration is { } newDeclaration
                 ? WriteLocked(treePath, implementation: false, _ => newDeclaration, declarationOptions, safetyReason, [])
@@ -198,10 +200,14 @@ public sealed partial class XaeShellSession
             // Each write expects the text the checks of step 1 saw: a change made in XAE since then (during the check
             // of step 2, for example) is a conflict, and that part is not written.
             PlcCodeWriteResult? declarationWrite = null, implementationWrite = null;
+            var implementationExpected = request.ExpectedImplementationHash ?? (implementationBefore is null ? null : PlcWriteProtocol.Hash(implementationBefore));
+            string? implementationAtDeclaration = null;
             if (request.Declaration is { } declarationText)
             {
                 progress.Step = "the declaration write";
                 progress.DeclarationStarted = true;
+                if (request.Implementation is not null)
+                    implementationAtDeclaration = ReadImplementationNow(sysManager, treePath);
                 declarationWrite = WriteStep("declaration", () => WriteLocked(treePath, implementation: false, _ => declarationText,
                     new PlcCodeWriteOptions
                     {
@@ -213,11 +219,22 @@ public sealed partial class XaeShellSession
             {
                 progress.Step = "the implementation write";
                 progress.ImplementationStarted = true;
+                // XAE reloads the POU when the declaration is written and may store the implementation anew: a new SFC
+                // chart gets the variable name of the transition XAE made with it. A change between the read just before
+                // the declaration write and the read just after it is that reaction (the write lock keeps the server's
+                // other writes out), so the implementation is written on the stored body and the change is reported.
+                if (declarationWrite is { Succeeded: true } && implementationAtDeclaration is not null
+                    && PlcWriteProtocol.Hash(implementationAtDeclaration) == implementationExpected
+                    && ReadImplementationNow(sysManager, treePath) is { } reloaded && PlcWriteProtocol.Hash(reloaded) != implementationExpected)
+                {
+                    implementationExpected = PlcWriteProtocol.Hash(reloaded);
+                    warnings.Add("XAE stored the implementation anew when the declaration was written (it reloads the POU); the implementation was written on the body XAE stored.");
+                }
                 implementationWrite = WriteStep("implementation", () => WriteLocked(treePath, implementation: true, bodyFrom,
                     new PlcCodeWriteOptions(AllowRemoval: request.AllowRemoval, Scope: request.Scope)
                     {
                         ConfirmedRemovals = request.ConfirmedRemovals,
-                        ExpectedHash = request.ExpectedImplementationHash ?? (implementationBefore is null ? null : PlcWriteProtocol.Hash(implementationBefore)),
+                        ExpectedHash = implementationExpected,
                         Precondition = request.ImplementationPrecondition,
                         SkipBackup = true,
                     }, safetyReason, []));
@@ -384,6 +401,19 @@ public sealed partial class XaeShellSession
     }
 
     private static string Mode(PlcVerifyMode mode) => mode.ToString().ToLowerInvariant();
+
+    /// <summary>The implementation as XAE holds it now, or null when it cannot be read (the write then checks the hash as before).</summary>
+    private static string? ReadImplementationNow(object sysManager, string treePath)
+    {
+        try
+        {
+            return ReadAspect(ComInvoke(sysManager, "LookupTreeItem", treePath)!, implementation: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not XaeDialogBlockedException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Writes one part's text from before back (exact text, read back) and says what it holds now: "Restored",

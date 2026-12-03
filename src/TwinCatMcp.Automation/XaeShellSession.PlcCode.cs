@@ -32,6 +32,9 @@ public sealed record PlcCodeWriteOptions(bool DryRun = false, bool AllowInputMis
 
     /// <summary>The caller took the backup already (a restore backs up the whole object once).</summary>
     internal bool SkipBackup { get; init; }
+
+    /// <summary>The declaration the CFC checks use instead of the stored one: the new declaration of an edit_plc_object, checked before it is written.</summary>
+    internal string? DeclarationForChecks { get; init; }
 }
 
 /// <summary>XAE shows a modal dialog while a PLC call waits. The server never answers it.</summary>
@@ -304,7 +307,7 @@ public sealed partial class XaeShellSession
                     // A restore writes the backup's text exactly as the IDE held it: no rules, no repairs, no removal guard.
                     if (!options.Restore)
                     {
-                        var declaration = newFormat == "CFC" ? ReadAspect(item, implementation: false) : null;
+                        var declaration = newFormat == "CFC" ? options.DeclarationForChecks ?? ReadAspect(item, implementation: false) : null;
                         var guard = GraphicalWriteGuard.Check(previous, newText, options.Scope?.Invoke(), options.AllowRemoval ?? options.ConfirmedRemovals?.Invoke(), options.AllowInputMismatch, declaration);
                         warnings.AddRange(guard.Warnings);
                         repairs = guard.Repairs.Count > 0 ? guard.Repairs : null;

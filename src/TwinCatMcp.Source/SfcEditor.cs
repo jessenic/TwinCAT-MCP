@@ -484,8 +484,11 @@ public static class SfcEditor
         private void SetTransition(SfcOperation op)
         {
             var transition = (SfcTransition)TransitionOf(op, allowBranch: false);
-            if (transition.Embedded.Count > 0)
-                throw Error($"{transition.Describe()} keeps its condition in {string.Join(", ", transition.Embedded.Select(e => e.Field))}; change it in XAE.");
+            // VariableName only names the transition's variable (XAE stores "Init__to__Init" in a new chart); the
+            // condition is still the Name. Live acceptance: changed Name, kept VariableName, built, exported the new condition.
+            var bodies = transition.Embedded.Where(e => e.Field != "VariableName").ToList();
+            if (bodies.Count > 0)
+                throw Error($"{transition.Describe()} keeps its condition in {string.Join(", ", bodies.Select(e => e.Field))}; change it in XAE.");
             var condition = Text(op.Condition, "condition");
             var old = transition.Condition;
             transition.Attribute(SfcAttributeIds.Name)!.Set(condition);

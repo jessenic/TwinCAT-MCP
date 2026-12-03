@@ -46,6 +46,16 @@ internal sealed class SfcRenderer(StringBuilder output, ArchiveReader r)
         }
         _findings = SfcValidator.ChartFindings(main, data).GroupBy(f => f.Owner).ToDictionary(g => g.Key, g => g.ToList());
         Findings(main.Element, "");
+        // XAE gives the root segment Name, Comment and Exclude after some reloads (all empty or FALSE in the live runs).
+        var chart = new List<string>();
+        if (Read(main, SfcAttributeIds.Name) is { Length: > 0 } chartName)
+            chart.Add("name " + chartName);
+        if (Read(main, SfcAttributeIds.Comment) is { Length: > 0 } chartComment)
+            chart.Add("comment " + chartComment.Replace("\r", "").Replace("\n", " / ").Replace("*)", "* )"));
+        if (Read(main, SfcAttributeIds.Exclude) is { } chartExclude && chartExclude != "FALSE")
+            chart.Add("Exclude = " + chartExclude);
+        if (chart.Count > 0)
+            output.AppendLine("(* chart: " + string.Join(", ", chart) + " *)");
         var rootLine = AttributesLine(main, ["Name", "Comment", "Exclude"]);
         if (rootLine.Length > 0)
             output.AppendLine("(* chart: " + rootLine + " *)");
