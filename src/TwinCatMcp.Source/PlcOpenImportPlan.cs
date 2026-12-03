@@ -35,10 +35,9 @@ public static class PlcOpenConflictModes
         Rename => (OptionRename, null),
         _ => ParseBuild(xaeVersion) switch
         {
-            null => (null, "onConflict=replace was measured as an exact replace on TwinCAT 3.1.4026 only, and the build XAE uses could not be read. " +
-                           "Nothing was imported."),
+            null => (null, "onConflict=replace was measured as an exact replace on TwinCAT 3.1.4026 only, and the build XAE uses could not be read."),
             < 4026 => (null, $"onConflict=replace is refused on TwinCAT {xaeVersion}: on 3.1.4024 a PLCopen replace gives the POU a new GUID and keeps the old body " +
-                             "of an existing action (measured). Delete the object (a backup is taken) and import the file, or use rename. Nothing was imported."),
+                             "of an existing action (measured). Delete the object (a backup is taken) and import the file, or use rename."),
             _ => (OptionReplace, null),
         },
     };

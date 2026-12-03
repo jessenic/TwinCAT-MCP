@@ -57,7 +57,7 @@ public static class GraphicalWriteGuard
         string? refusal = null;
         if (refused.Count > 0)
             refusal = "The new body breaks rules that the stored body does not break: " +
-                      string.Join(" | ", refused.Take(MaxListed).Select(v => v.Text)) + (refused.Count > MaxListed ? $" (+{refused.Count - MaxListed} more)" : "") + "." +
+                      string.Join(" | ", refused.Take(MaxListed).Select(v => v.Text)).TrimEnd('.') + (refused.Count > MaxListed ? $" (+{refused.Count - MaxListed} more)" : "") + "." +
                       (refused.Any(v => v.Rule == "input-flags")
                           ? " When an input is removed or added, remove or add its InputFlags entry too. A shorter InputFlags list makes the POU drop out of the compile and the export" +
                             (allowInputFlagMismatch ? ", so allowInputFlagMismatch no longer writes it." : ".")
