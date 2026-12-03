@@ -230,4 +230,12 @@ public sealed class SafetyGate
         _audit.Record("Automation", subject is null ? operationName : $"{operationName}: {subject}", decision);
         return decision;
     }
+
+    /// <summary>
+    /// Records the outcome of an operation that was already checked (a PLC code write, delete or restore): the
+    /// subject is the tree path, the details say what happened (hashes before and after, backup folder, dry run or
+    /// real, verification). Not a gate: it always records and never denies.
+    /// </summary>
+    public void RecordOutcome(string operationName, string subject, string details)
+        => _audit.Record(operationName, subject, SafetyDecision.Allow("Outcome of a checked operation; see Details."), details);
 }

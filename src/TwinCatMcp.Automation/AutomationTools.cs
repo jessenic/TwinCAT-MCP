@@ -249,6 +249,8 @@ public static class AutomationTools
         "(write back with newImplementationTextFile); listNetworks=true lists an FBD/LD body's networks; network='3' (number, title or label) returns " +
         "only that network's XML and view, to be changed with EditPlcObjectNetwork. " +
         "Every graphical read returns Body: BodyHash (SHA-256 of the canonical form), BodyChars, MinifiedChars, NetworkCount and per network Id, Hash, Chars and Title. " +
+        "Every read returns DeclarationHash and ImplementationHash (for ST: SHA-256 of the text with LF line ends and no trailing line breaks; for a graphical body: BodyHash). " +
+        "Pass them to the write tools (expectedTextHash, expectedBodyHash, expectedNetworkHash) so a write never overwrites a newer version. " +
         "Whole-body XML above 50,000 characters is not inlined: Implementation is null and Notice points to network=, minifyGraphicalXml or toFile; inlineLargeBody=true returns it anyway. " +
         "The result is JSON with relaxed escaping: < > & ' appear as they are; only quotes, backslashes and control characters are escaped.")]
     public static async Task<string> ReadPlcObjectCode(
@@ -290,8 +292,19 @@ public static class AutomationTools
         "and the file on disk is checked. Succeeded=true means the read-back matched (Verified, StoredState 'match', StoredLength); otherwise Succeeded=false and " +
         "Error says what the object holds now (empty, the previous text, or different text) — never assume a write landed without Succeeded=true. " +
         "OnDisk tells whether the file holds the text too (null with a Warning when the object's file could not be determined: then nothing was saved or checked on disk). " +
-        "Applied=true with StoredState 'unknown' means the text was set but could not be read back; PreviousText (or PreviousTextFile) still holds the text from before. " +
+        "Applied=true with StoredState 'unknown' and MayHaveApplied=true means the text was set but could not be read back. " +
         "A newly created object can be written at once. ";
+
+    private const string ProtocolNote =
+        "PROTOCOL: pass the hash from the read (expectedTextHash, or expectedBodyHash for a graphical body); if the object changed since, the result is Conflict=true " +
+        "with CurrentHash and CurrentView and nothing is written. One writer per solution across server processes. " +
+        "Before every write a backup of the object and all its children (actions, methods, properties, accessors, transitions) is read from XAE and saved under " +
+        "%LOCALAPPDATA%\\TwinCatMcp\\plc-backup; BackupPath names it and restore_plc_object_backup puts it back. PreviousText is returned only below 4,000 characters. " +
+        "Sha256Before and Sha256After are the hashes before and after. A dry run returns Changed, Sha256Before, the would-be Sha256After, Diff (a unified diff of the " +
+        "rendered view, per network for FBD/LD, or of the text), Counts and XmlChangedOutsideView (the XML changes but the view does not); it never returns the raw XML. " +
+        "Refused while XAE is logged in to the PLC. If XAE shows a dialog, the result is Blocked=true with BlockingDialog (the server never answers it). " +
+        "Editors of the file that are open are listed in OpenEditors; on TwinCAT 3.1.4026 a graphical write closes them. " +
+        "If the read-back differs from what was written, Diff and StoredDiff show both sides and the backup keeps the text from before; restoreOnMismatch=true writes it back. ";
 
     private const string GraphicalChecksNote =
         "FBD/LD and CFC bodies are checked against the format's rules on the stored and on the new body; only rules the write newly breaks are refused " +
@@ -311,7 +324,7 @@ public static class AutomationTools
         "the open XAE session's Automation Interface — the change lands in the IDE's project, exactly as if typed in the editor. " +
         "PREFER this over the file-based WritePouDeclaration whenever an XAE session has the project open: direct file edits are invisible " +
         "to the IDE and get overwritten on its next save. Write the COMPLETE block including the header line, matching what ReadPlcObjectCode " +
-        "returns. " + VerifiedWriteNote +
+        "returns. " + VerifiedWriteNote + ProtocolNote +
         "Call SaveProject afterwards (project files; it also re-checks every written object) and BuildProject to validate. Pass dryRun=true to preview the " +
         "change without writing anything. Not gated by the safety toggles — always permitted, recorded to the audit log.")]
     public static async Task<string> WritePlcObjectDeclaration(
@@ -319,8 +332,10 @@ public static class AutomationTools
         SafetyGate safety,
         [Description("Tree path of the object, as reported by GetProjectTree.")] string treePath,
         [Description("The complete new declaration text, replacing the existing block verbatim. Give this or newDeclarationTextFile.")] string? newDeclarationText = null,
-        [Description("If true, validate the tree path and return the current text (PreviousText; with newDeclarationTextFile as PreviousTextFile) without writing to the project. Default false.")] bool dryRun = false,
+        [Description("If true, run the checks and return the diff and hashes (and PreviousText below 4,000 characters) without writing to the project. Default false.")] bool dryRun = false,
         [Description("Absolute local path of a .txt, .st or .xml file holding the new declaration, instead of newDeclarationText. Strict UTF-8 (or UTF-16 with BOM): an ANSI/Windows-1252 file is refused. The file is only read; the previous declaration is then returned as a file too (PreviousTextFile).")] string? newDeclarationTextFile = null,
+        [Description("DeclarationHash from the read. If the declaration changed since, nothing is written and the result is Conflict=true. Recommended.")] string? expectedTextHash = null,
+        [Description("If the read-back differs from what was written, write the text from before back. Default false: both diffs and the backup are reported.")] bool restoreOnMismatch = false,
         CancellationToken cancellationToken = default)
     {
         var text = TwinCatMcp.Source.ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile));
@@ -331,14 +346,21 @@ public static class AutomationTools
         if (!dryRun && !decision.IsAllowed)
             return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
 
-        var result = await session.WritePlcObjectCodeAsync(treePath, implementation: false, text, dryRun, decision.Reason, cancellationToken);
+        var result = await session.WritePlcObjectCodeAsync(treePath, implementation: false, _ => text,
+            new PlcCodeWriteOptions(dryRun) { ExpectedHash = expectedTextHash, RestoreOnMismatch = restoreOnMismatch }, decision.Reason, cancellationToken);
+        AuditOutcome(safety, "WritePlcObjectDeclaration", treePath, dryRun, result);
         return Serialize(PreviousToFile(result, treePath, "declaration", toFile: newDeclarationTextFile is not null));
     }
+
+    /// <summary>The audit entry for the outcome of a PLC code write: subject = tree path, hashes, backup, dry run or real, verification.</summary>
+    internal static void AuditOutcome(SafetyGate safety, string operation, string treePath, bool dryRun, PlcCodeWriteResult result)
+        => safety.RecordOutcome(operation, treePath, PlcWriteProtocol.AuditDetails(dryRun, result.Sha256Before, result.Sha256After, result.BackupPath,
+            dryRun ? result.Conflict ? "dry run: conflict" : result.Succeeded ? "dry run: accepted" : "dry run: refused" : PlcWriteProtocol.Verification(result)));
 
     [McpServerTool, Description("Replaces the implementation body (the executable code) of a POU, method, action or property accessor through the open XAE session's Automation " +
         "Interface — the change lands in the IDE's project, exactly as if typed in the editor. GVLs and DUTs have no implementation " +
         "and will be rejected. PREFER this over the file-based WritePouImplementation whenever an XAE session has the project open: direct " +
-        "file edits are invisible to the IDE and get overwritten on its next save. " + VerifiedWriteNote +
+        "file edits are invisible to the IDE and get overwritten on its next save. " + VerifiedWriteNote + ProtocolNote +
         "Call SaveProject afterwards (project files; it also re-checks every written object) and BuildProject to validate. Pass dryRun=true to preview the change without writing anything. " +
         "Graphical bodies (FBD/LD/SFC/CFC): write the edited XML from ReadPlcObjectCode(includeGraphicalXml=true) — same storage format only " +
         "(FBD and LD share NWL; DefaultViewMode picks the editor view). ST text never replaces a diagram; malformed XML is refused. Minified XML is accepted " +
@@ -359,28 +381,46 @@ public static class AutomationTools
         SafetyGate safety,
         [Description("Tree path of the POU, as reported by GetProjectTree.")] string treePath,
         [Description("The complete new implementation source text, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
-        [Description("If true, run all checks and return the current text (PreviousText; with newImplementationTextFile as PreviousTextFile) without writing to the project. Default false.")] bool dryRun = false,
+        [Description("If true, run all checks and return Changed, the hashes, Diff and Counts (and PreviousText for ST below 4,000 characters; never the graphical XML) without writing to the project. Default false.")] bool dryRun = false,
         [Description("Absolute local path of a .st, .txt or .xml file holding the new implementation (ST or graphical XML), instead of newImplementationText. Strict UTF-8 (or UTF-16 with BOM): an ANSI/Windows-1252 file is refused, because its non-ASCII characters would be damaged. No network (\\\\server\\share) or \\\\?\\ paths. The file is only read; the previous body is then returned as a file too (PreviousTextFile).")] string? newImplementationTextFile = null,
         [Description("No longer has an effect: a box with fewer InputFlags entries than inputs is always refused, because the POU then drops out of the compile and the export. Kept so existing calls still work.")] bool allowInputFlagMismatch = false,
         [Description("FBD/LD/CFC: the number of removals the write may make (networks, boxes, operands, box inputs; CFC elements and connections). Run with dryRun=true first: RemovalCount and Removals say what would go. Omit when nothing is to be removed.")] int? allowRemoval = null,
+        [Description("Graphical body: Body.BodyHash from the read. If the body changed since, nothing is written and the result is Conflict=true. Recommended.")] string? expectedBodyHash = null,
+        [Description("ST body: ImplementationHash from the read (the same check as expectedBodyHash).")] string? expectedTextHash = null,
+        [Description("If the read-back differs from what was written, write the text from before back. Default false: both diffs and the backup are reported.")] bool restoreOnMismatch = false,
         CancellationToken cancellationToken = default)
     {
         var text = TwinCatMcp.Source.ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile));
+        var expected = OneExpectedHash(expectedBodyHash, expectedTextHash);
         // Same read-only dry-run contract as WritePlcObjectDeclaration.
         var decision = safety.CheckAutomationOperation("WritePlcObjectImplementation", treePath);
         if (!dryRun && !decision.IsAllowed)
             return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
 
         var result = await session.WritePlcObjectCodeAsync(treePath, implementation: true, _ => text,
-            new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch, allowRemoval), decision.Reason, cancellationToken);
+            new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch, allowRemoval) { ExpectedHash = expected, RestoreOnMismatch = restoreOnMismatch },
+            decision.Reason, cancellationToken);
+        AuditOutcome(safety, "WritePlcObjectImplementation", treePath, dryRun, result);
         return Serialize(PreviousToFile(result, treePath, "implementation", toFile: newImplementationTextFile is not null));
+    }
+
+    /// <summary>expectedBodyHash and expectedTextHash are the same check; both may be given only when they agree.</summary>
+    internal static string? OneExpectedHash(string? expectedBodyHash, string? expectedTextHash)
+    {
+        if (!string.IsNullOrWhiteSpace(expectedBodyHash) && !string.IsNullOrWhiteSpace(expectedTextHash) &&
+            !string.Equals(expectedBodyHash.Trim(), expectedTextHash.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("expectedBodyHash and expectedTextHash differ; pass the one hash the read returned.");
+        return string.IsNullOrWhiteSpace(expectedBodyHash) ? string.IsNullOrWhiteSpace(expectedTextHash) ? null : expectedTextHash : expectedBodyHash;
     }
 
     [McpServerTool, Description("Changes ONE network of an FBD/LD body without sending the whole diagram: replace or delete a network, or insert a new one. " +
         "Read the network first with ReadPlcObjectCode(network='<number or title>') (or listNetworks=true for the list), edit its XML (one <o> element with a " +
         "NetworkItems list) and pass it back here; the rest of the body is kept as it is. The write goes through the same verified path as " +
-        "WritePlcObjectImplementation (read-back comparison, file check, protection of the POU's other members, format rules, removal guard) and returns the same result fields; " +
-        "the body from before the edit is saved to a file (PreviousTextFile) instead of being returned, also for a dry run and when the write could not be verified. " +
+        "WritePlcObjectImplementation (read-back comparison, file check, protection of the POU's other members, format rules, removal guard, backup, hashes) and returns the same result fields; " +
+        "the body from before the edit is in the backup (BackupPath). " +
+        "Name the network by networkId (its Id from Body.Networks) and pass expectedNetworkHash (its Hash from the read): the Id decides, network is then only a hint, and " +
+        "a network that changed or is gone is a Conflict with CurrentHash and CurrentView, and nothing is written. expectedBodyHash checks the whole body. " +
+        "A dry run returns Diff for the changed networks only, with Counts of networks added, removed and changed. " +
         "A network read with minifyGraphicalXml=true can be passed as it is. " + EscapingNote +
         "The edit changes the IDE's project only: run SaveProject to put it on disk. " +
         "A network copied from another one may keep its Ids: the server gives Ids and demux VarIds that are used elsewhere in the body new values and lists that in Repairs. " +
@@ -398,6 +438,10 @@ public static class AutomationTools
         [Description("No longer has an effect: a box with fewer InputFlags entries than inputs is always refused, because the POU then drops out of the compile and the export. Kept so existing calls still work.")] bool allowInputFlagMismatch = false,
         [Description("If true, run all checks without writing. Default false.")] bool dryRun = false,
         [Description("replace: the number of removals the new network may make (boxes, operands, box inputs), as RemovalCount from a dry run. Omit when nothing is to be removed.")] int? allowRemoval = null,
+        [Description("replace/delete: the network's Id (Body.Networks[].Id from the read, e.g. '7' or '7L'). The Id decides which network is changed; network is then only a hint. Recommended.")] string? networkId = null,
+        [Description("replace/delete, with networkId: the network's Hash from the read. If the network changed since, nothing is written and the result is Conflict=true.")] string? expectedNetworkHash = null,
+        [Description("Body.BodyHash from the read. If the body changed since, nothing is written and the result is Conflict=true.")] string? expectedBodyHash = null,
+        [Description("If the read-back differs from what was written, write the body from before back. Default false: both diffs and the backup are reported.")] bool restoreOnMismatch = false,
         CancellationToken cancellationToken = default)
     {
         var op = operation?.Trim().ToLowerInvariant();
@@ -407,44 +451,85 @@ public static class AutomationTools
             : TwinCatMcp.Source.ToolFilePaths.TextOrFile(networkXml, networkXmlFile, nameof(networkXml), nameof(networkXmlFile));
         if (op == "delete" && (networkXml is not null || networkXmlFile is not null))
             throw new ArgumentException("delete takes no network XML.");
-        if (op != "insert" && string.IsNullOrWhiteSpace(network))
-            throw new ArgumentException($"{op} needs network: the 1-based number, or the network's title or label.");
+        var byId = !string.IsNullOrWhiteSpace(networkId);
+        if (op == "insert" && byId)
+            throw new ArgumentException("insert takes no networkId: the new network has none yet. Give network (the number it gets) and expectedBodyHash.");
+        if (!byId && !string.IsNullOrWhiteSpace(expectedNetworkHash))
+            throw new ArgumentException("expectedNetworkHash needs networkId: the hash belongs to the network with that Id.");
+        if (op != "insert" && string.IsNullOrWhiteSpace(network) && !byId)
+            throw new ArgumentException($"{op} needs networkId (recommended) or network: the 1-based number, or the network's title or label.");
         var position = 0;
         if (op == "insert" && !string.IsNullOrWhiteSpace(network) && !int.TryParse(network.Trim(), out position))
             throw new ArgumentException("For insert, network is the number the new network gets (1 = first; 0 or omitted = append).");
 
-        var decision = safety.CheckAutomationOperation("EditPlcObjectNetwork", $"{treePath}: {op} network {network ?? "(append)"}");
+        var decision = safety.CheckAutomationOperation("EditPlcObjectNetwork",
+            $"{treePath}: {op} network {(byId ? $"Id {networkId}" : network ?? "(append)")}");
         if (!dryRun && !decision.IsAllowed)
             return Serialize(new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, decision.Reason, Error: null));
 
         int? affected = null;
+        int? byIdIndex = null;
+        var hints = new List<string>();
         var result = await session.WritePlcObjectCodeAsync(treePath, implementation: true, body =>
         {
             if (!TwinCatMcp.Source.NwlNetworks.IsNwl(body))
                 throw new ArgumentException($"'{treePath}' has no FBD/LD body (it is {XaeShellSession.GraphicalLanguage(body) ?? "ST"}); networks can only be edited in FBD/LD.");
+            // The Id decides; a position or title the caller also gave is a hint, and a different answer is reported.
+            var selector = network;
+            if (byIdIndex is { } at)
+            {
+                if (!string.IsNullOrWhiteSpace(network))
+                {
+                    int? hinted = null;
+                    try { hinted = TwinCatMcp.Source.NwlNetworks.ResolveIndex(body, network); }
+                    catch (ArgumentException) { }
+                    if (hinted != at)
+                        hints.Add($"network '{network}' was a hint; the network with Id {networkId} is number {at} now, and that one was changed.");
+                }
+                selector = $"#{at}";
+            }
             switch (op)
             {
                 case "replace":
-                    affected = TwinCatMcp.Source.NwlNetworks.ResolveIndex(body, network!);
-                    return TwinCatMcp.Source.NwlNetworks.Replace(body, network!, xml!);
+                    affected = TwinCatMcp.Source.NwlNetworks.ResolveIndex(body, selector!);
+                    return TwinCatMcp.Source.NwlNetworks.Replace(body, selector!, xml!);
                 case "delete":
-                    affected = TwinCatMcp.Source.NwlNetworks.ResolveIndex(body, network!);
-                    return TwinCatMcp.Source.NwlNetworks.Delete(body, network!);
+                    affected = TwinCatMcp.Source.NwlNetworks.ResolveIndex(body, selector!);
+                    return TwinCatMcp.Source.NwlNetworks.Delete(body, selector!);
                 default:
                     var updated = TwinCatMcp.Source.NwlNetworks.Insert(body, position, xml!);
                     affected = position == 0 ? TwinCatMcp.Source.NwlNetworks.List(updated).Count : position;
                     return updated;
             }
         }, new PlcCodeWriteOptions(dryRun, allowInputFlagMismatch, allowRemoval,
-            Scope: () => affected is { } n ? new TwinCatMcp.Source.GraphicalEditScope(op!, n) : null), decision.Reason, cancellationToken);
+            Scope: () => affected is { } n ? new TwinCatMcp.Source.GraphicalEditScope(op!, n) : null)
+        {
+            ExpectedHash = expectedBodyHash,
+            RestoreOnMismatch = restoreOnMismatch,
+            Precondition = byId
+                ? body =>
+                {
+                    if (!TwinCatMcp.Source.NwlNetworks.IsNwl(body))
+                        return null; // refused with its own message by the edit
+                    var (index, conflict) = PlcWriteProtocol.CheckNetwork(body, networkId!, expectedNetworkHash);
+                    byIdIndex = index;
+                    return conflict;
+                }
+                : null,
+        }, decision.Reason, cancellationToken);
+        AuditOutcome(safety, "EditPlcObjectNetwork", treePath, dryRun, result);
 
         var shaped = PreviousToFile(result, treePath, "implementation", toFile: true);
+        var warnings = hints.Count > 0 ? [.. hints, .. shaped.Warnings ?? []] : shaped.Warnings;
         return Serialize(new
         {
-            shaped.Applied, shaped.Succeeded, shaped.TreePath, Operation = op, Network = affected, shaped.SafetyReason, shaped.Error,
-            shaped.Verified, shaped.StoredState, shaped.StoredLength, shaped.OnDisk, shaped.File, shaped.Attempts, shaped.Warnings,
-            shaped.Repairs, shaped.Removals, shaped.RemovalCount, shaped.PreviousTextFile,
-            // Only when the file for the previous body could not be written.
+            shaped.Applied, shaped.Succeeded, shaped.TreePath, Operation = op, Network = affected, NetworkId = networkId, shaped.SafetyReason, shaped.Error,
+            shaped.Conflict, shaped.CurrentHash, shaped.CurrentView, shaped.Blocked, shaped.BlockingDialog, shaped.MayHaveApplied,
+            shaped.Verified, shaped.StoredState, shaped.StoredLength, shaped.OnDisk, shaped.File, shaped.Attempts, Warnings = warnings,
+            shaped.Repairs, shaped.Removals, shaped.RemovalCount,
+            shaped.Sha256Before, shaped.Sha256After, shaped.Changed, shaped.Diff, shaped.Counts, shaped.XmlChangedOutsideView, shaped.ChangedOutsideView,
+            shaped.StoredDiff, shaped.RestoreState, shaped.BackupPath, shaped.OpenEditors, shaped.PreviousTextFile,
+            // Only below the inline limit, or when the file for the previous body could not be written.
             shaped.PreviousText,
         });
     }
@@ -474,29 +559,58 @@ public static class AutomationTools
     }
 
     [McpServerTool, Description("Deletes a PLC object (POU/GVL/DUT/folder, with all its children) from the open project's tree. " +
-        "Irreversible from the agent's perspective. Not gated by the safety toggles — always permitted, recorded to the audit log. " +
-        "Pass dryRun=true to preview the decision.")]
+        "Before the delete a backup is saved under %LOCALAPPDATA%\\TwinCatMcp\\plc-backup (BackupPath): the declaration and implementation of the object and of every " +
+        "child (actions, methods, properties, accessors, transitions) read from XAE, the object's native file, a PLCopen export and manifest.json. " +
+        "restore_plc_object_backup brings it back (dry run first). Parts lists what goes. Variables with %I/%Q addresses are listed in Warnings: their I/O links live in the " +
+        "system project and may not survive a delete and restore. Pass expectedDeclarationHash / expectedImplementationHash from the read: if the object changed since, the result " +
+        "is Conflict=true and nothing is deleted. Refused while XAE is logged in to the PLC. Run SaveProject afterwards. Not gated by the safety toggles — recorded to the audit log. " +
+        "Pass dryRun=true to see what would be deleted, with the hashes, without deleting anything.")]
     public static async Task<string> DeletePlcObject(
         XaeShellSession session,
         SafetyGate safety,
         [Description("Tree path of the object to delete, as reported by GetProjectTree, e.g. 'TIPC^MyPlcProject^MyPlcProject Project^POUs^OldPou'.")] string treePath,
-        [Description("If true, validate that treePath resolves (read-only LookupTreeItem) and report the safety decision, without deleting anything. Default false.")] bool dryRun = false,
+        [Description("If true, resolve the object, list its parts and hashes and report the safety decision, without deleting anything. Default false.")] bool dryRun = false,
+        [Description("DeclarationHash from the read; a different current hash is a conflict.")] string? expectedDeclarationHash = null,
+        [Description("ImplementationHash (Body.BodyHash for a graphical body) from the read; a different current hash is a conflict.")] string? expectedImplementationHash = null,
         CancellationToken cancellationToken = default)
     {
-        var decision = safety.CheckAutomationOperation("DeletePlcObject");
-        if (dryRun)
-        {
-            var target = await session.ValidateTreePathAsync(treePath, cancellationToken);
-            return Serialize(new AutomationOperationResult(Applied: false, Succeeded: target.Exists,
-                Error: target.Exists ? null : $"Tree path did not resolve: {target.Error}",
-                decision.Reason,
-                Detail: target.Exists ? $"Would delete '{target.TreePath}' ({target.Kind})." : null));
-        }
+        var decision = safety.CheckAutomationOperation("DeletePlcObject", treePath);
+        if (!dryRun && !decision.IsAllowed)
+            return Serialize(new PlcDeleteResult(Applied: false, Succeeded: false, treePath, decision.Reason, Error: null, Detail: null));
 
-        if (!decision.IsAllowed)
-            return Serialize(new AutomationOperationResult(Applied: false, Succeeded: false, Error: null, decision.Reason, Detail: null));
+        var result = await session.DeletePlcObjectAsync(treePath, new PlcDeleteOptions(dryRun, expectedDeclarationHash, expectedImplementationHash),
+            decision.Reason, cancellationToken);
+        safety.RecordOutcome("DeletePlcObject", treePath, PlcWriteProtocol.AuditDetails(dryRun, result.ImplementationHash ?? result.DeclarationHash, null, result.BackupPath,
+            result.Conflict ? "conflict" : result.Blocked ? "blocked by a dialog" : dryRun ? result.Succeeded ? "dry run: accepted" : "dry run: refused"
+            : result.Succeeded ? "deleted" : result.Applied ? "unknown" : "refused", "delete"));
+        return Serialize(result);
+    }
 
-        return Serialize(await session.DeletePlcObjectAsync(treePath, decision.Reason, cancellationToken));
+    [McpServerTool, Description("Restores a PLC object from a backup that write_plc_object_declaration, write_plc_object_implementation, edit_plc_object_network or " +
+        "delete_plc_object took (their BackupPath). dryRun is true by default: the result lists per part (the object and each child) and aspect (declaration, implementation) " +
+        "whether it would be written, is unchanged, is missing or is refused, with a Diff from the current text to the backup. With dryRun=false the current state is backed up " +
+        "first (PreRestoreBackupPath), then each differing text is written back through the verified write pipeline (exact text, read back); Parts says Restored, NotRestored " +
+        "or Unknown per part, and after an Unknown part nothing more of the object is written. A body is never replaced by another language. A deleted object is recreated only " +
+        "by a route the probes proved to give back the same object: importing its native file from the backup (route native-import, for a POU, GVL or DUT; GuidRestored says " +
+        "whether the GUID came back). A deleted member (action, method, property, transition) or folder is refused: the backup's parts folder holds the texts. " +
+        "Refused while XAE is logged in. Run SaveProject afterwards. Recorded to the audit log.")]
+    public static async Task<string> RestorePlcObjectBackup(
+        XaeShellSession session,
+        SafetyGate safety,
+        [Description("The BackupPath a write or delete returned (a folder under the PLC backup root), or the folder's name.")] string backupPath,
+        [Description("Plan the restore and show the diffs without writing. Default TRUE: pass false to restore.")] bool dryRun = true,
+        CancellationToken cancellationToken = default)
+    {
+        var decision = safety.CheckAutomationOperation("RestorePlcObjectBackup", backupPath);
+        if (!dryRun && !decision.IsAllowed)
+            return Serialize(new PlcRestoreResult(false, false, dryRun, backupPath, null, "refused", null, decision.Reason, []));
+
+        var result = await session.RestorePlcObjectBackupAsync(backupPath, dryRun, decision.Reason, cancellationToken);
+        safety.RecordOutcome("RestorePlcObjectBackup", result.TreePath ?? backupPath, PlcWriteProtocol.AuditDetails(dryRun, null, null, result.BackupPath,
+            dryRun ? $"dry run: {(result.Succeeded ? "restorable" : "refused")}"
+                : result.Succeeded ? "restored" : string.Join(", ", result.Parts.GroupBy(p => p.State).Select(g => $"{g.Count()} {g.Key}")),
+            $"restore ({result.Route})"));
+        return Serialize(result);
     }
 
     [McpServerTool, Description("Imports a PLCopen XML file into the PLC project. PLCopen is the route for NEW objects and for moving objects " +

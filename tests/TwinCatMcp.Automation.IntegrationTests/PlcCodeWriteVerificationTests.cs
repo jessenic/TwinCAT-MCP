@@ -302,7 +302,7 @@ public sealed class PlcCodeWriteSequenceE2eTests : IAsyncLifetime
     public Task InitializeAsync()
     {
         // TWINCAT_E2E_PROGID picks the shell (TcXaeShell.DTE.15.0 = 32-bit, 17.0 = 64-bit); default: the newest one.
-        _session = new XaeShellSession(_dispatcher, Options.Create(new AutomationOptions { ShowIde = false, DteProgId = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROGID") }),
+        _session = new XaeShellSession(_dispatcher, Options.Create(new AutomationOptions { ShowIde = false, DteProgId = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROGID"), PlcBackupRoot = Path.Combine(_scratch, "backups") }),
             NullLogger<XaeShellSession>.Instance);
         return Task.CompletedTask;
     }

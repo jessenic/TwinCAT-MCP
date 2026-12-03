@@ -531,7 +531,9 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
 
                 return new PlcObjectCodeResult(Succeeded: true, treePath, kind, declaration, implementation, Error: null,
                     ImplementationLanguage: implementation is null ? null : GraphicalLanguage(implementation) ?? "ST",
-                    ImplementationView: TwinCatMcp.Source.GraphicalCodeRenderer.Render(implementation));
+                    ImplementationView: TwinCatMcp.Source.GraphicalCodeRenderer.Render(implementation),
+                    DeclarationHash: declaration is null ? null : PlcWriteProtocol.Hash(declaration),
+                    ImplementationHash: implementation is null ? null : PlcWriteProtocol.Hash(implementation));
             }
             catch (Exception ex)
             {
@@ -547,27 +549,6 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
 
     /// <summary>The storage format of a graphical body (NWL holds both FBD and LD), or null for ST.</summary>
     private static string? StorageFormat(string? implementationText) => TwinCatMcp.Source.GraphicalCodeRenderer.RootTag(implementationText);
-
-    public Task<AutomationOperationResult> DeletePlcObjectAsync(string treePath, string safetyReason, CancellationToken ct) =>
-        RunAsync(() =>
-        {
-            try
-            {
-                // ITcSmTreeItem has no "Delete" member on the item itself — per Beckhoff's
-                // Automation Interface, the parent's DeleteChild(name) removes a child by name.
-                var item = ComInvoke(GetOrCreateSysManager(), "LookupTreeItem", treePath)!;
-                var parent = ComGet(item, "Parent")!;
-                var itemName = (string)ComGet(item, "Name")!;
-                ComInvoke(parent, "DeleteChild", itemName);
-                _written.Forget(treePath);
-                NoteTreeChange($"deleted {treePath}");
-                return new AutomationOperationResult(Applied: true, Succeeded: true, Error: null, safetyReason, $"Deleted '{treePath}'.");
-            }
-            catch (Exception ex)
-            {
-                return new AutomationOperationResult(Applied: true, Succeeded: false, ex.Message, safetyReason, Detail: null);
-            }
-        });
 
     public Task<AutomationOperationResult> ImportPlcObjectAsync(
         string parentTreePath, string exportFilePath, string safetyReason, CancellationToken ct) =>
@@ -822,21 +803,28 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
     private BuildResult RunBuildOperation(bool build, string? configuration)
     {
         var dte = GetOrCreateDte();
-        var solutionBuild = dte.Solution.SolutionBuild;
+        // A shell that is still loading or saving rejects these calls as busy (seen in the probes right after a
+        // write): every COM call before the build retries like the build itself.
+        dynamic solutionBuild = RetryIfComBusy(() => (object)dte.Solution.SolutionBuild);
 
         if (!string.IsNullOrWhiteSpace(configuration))
         {
             // EnvDTE Item(string) accepts a configuration name, not Name|Platform.
             // Enumerate SolutionConfiguration2 and select both fields before changing state.
-            dynamic configurations = solutionBuild.SolutionConfigurations;
+            dynamic configurations = RetryIfComBusy(() => (object)solutionBuild.SolutionConfigurations);
             var available = new List<(string Name, string Platform)>();
-            for (var i = 1; i <= (int)configurations.Count; i++)
+            var configurationCount = RetryIfComBusy(() => (int)configurations.Count);
+            for (var i = 1; i <= configurationCount; i++)
             {
-                dynamic candidate = configurations.Item(i);
-                available.Add(((string)candidate.Name, (string)candidate.PlatformName));
+                var at = i;
+                available.Add(RetryIfComBusy(() =>
+                {
+                    dynamic candidate = configurations.Item(at);
+                    return ((string)candidate.Name, (string)candidate.PlatformName);
+                }));
             }
             var index = SolutionConfigurationSelection.Select(configuration, available);
-            configurations.Item(index).Activate();
+            RetryIfComBusy(() => configurations.Item(index).Activate());
         }
 
         // Positional arguments: the wait parameter is named differently per method (Build's is
@@ -1227,21 +1215,45 @@ catch (Exception ex)
         }
     }
 
+    /// <summary>How long a selected TwinCAT project may be missing from the solution while XAE reloads it.</summary>
+    internal static TimeSpan ProjectReloadWait { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Calls <paramref name="find"/> until it returns a value or <paramref name="bound"/> has passed. A project that
+    /// XAE reloads (a project pinned to a TwinCAT version is reloaded after it is opened) is missing from the
+    /// solution for a few seconds; that is not the same as a project that was removed.
+    /// </summary>
+    internal static T? WaitFor<T>(Func<T?> find, TimeSpan bound, TimeSpan step, Action<TimeSpan>? sleep = null) where T : class
+    {
+        sleep ??= Thread.Sleep;
+        var waited = TimeSpan.Zero;
+        while (true)
+        {
+            if (find() is { } found)
+                return found;
+            if (waited >= bound)
+                return null;
+            sleep(step);
+            waited += step;
+        }
+    }
+
     private static object ResolveSysManager(dynamic dte, string? projectName = null)
     {
         // Prefer the project whose file is the TwinCAT system project (.tsproj) — Projects.Item(1)
         // alone would break the day the solution also contains a non-TwinCAT project.
-        dynamic? tcProject = null;
-        foreach (var candidate in EnumerateTwinCatProjects((object)dte))
+        object? FindProject()
         {
-            if (projectName is null || string.Equals(candidate.Name, projectName, StringComparison.OrdinalIgnoreCase))
+            foreach (var candidate in EnumerateTwinCatProjects((object)dte))
             {
-                tcProject = candidate.Project;
-                break;
+                if (projectName is null || string.Equals(candidate.Name, projectName, StringComparison.OrdinalIgnoreCase))
+                    return candidate.Project;
             }
+            return null;
         }
+        dynamic? tcProject = projectName is null ? FindProject() : WaitFor(FindProject, ProjectReloadWait, TimeSpan.FromMilliseconds(500));
         if (tcProject is null && projectName is not null)
-            throw new InvalidOperationException($"TwinCAT project '{projectName}' is no longer available. Select a project again.");
+            throw new InvalidOperationException($"TwinCAT project '{projectName}' is no longer available (waited {ProjectReloadWait.TotalSeconds:0} s for a reload). Select a project again.");
         tcProject ??= dte.Solution.Projects.Item(1);
 
         // Beckhoff's documented Automation Interface pattern: the ITcSysManager IS the tsproj

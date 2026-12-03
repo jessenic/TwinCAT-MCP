@@ -42,7 +42,7 @@ public sealed class GraphicalProbeE2eTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        _session = new XaeShellSession(_dispatcher, Options.Create(new AutomationOptions { ShowIde = false, DteProgId = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROGID") }),
+        _session = new XaeShellSession(_dispatcher, Options.Create(new AutomationOptions { ShowIde = false, DteProgId = Environment.GetEnvironmentVariable("TWINCAT_E2E_PROGID"), PlcBackupRoot = Path.Combine(_scratch, "backups") }),
             NullLogger<XaeShellSession>.Instance);
         return Task.CompletedTask;
     }

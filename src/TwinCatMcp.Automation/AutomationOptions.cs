@@ -27,4 +27,16 @@ public sealed class AutomationOptions
 
     /// <summary>How long open_xae_project waits for Solution.Open before returning a timeout error (the open keeps running).</summary>
     public int OpenTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Folder for the backups taken before every PLC code write and delete. Null or empty: the TWINCAT_MCP_PLC_BACKUP
+    /// variable, else %LOCALAPPDATA%\TwinCatMcp\plc-backup.
+    /// </summary>
+    public string? PlcBackupRoot { get; set; }
+
+    /// <summary>PLC backups older than this many days are pruned after each new backup (0: never by age).</summary>
+    public int PlcBackupMaxAgeDays { get; set; } = 30;
+
+    /// <summary>At most this many PLC backups are kept; the oldest go first (0: no limit).</summary>
+    public int PlcBackupMaxCount { get; set; } = 300;
 }

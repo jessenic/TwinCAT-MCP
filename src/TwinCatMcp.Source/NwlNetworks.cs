@@ -115,6 +115,61 @@ public static class NwlNetworks
         return GraphicalCodeRenderer.RenderView(GraphicalXml.Serialize(root), firstNetworkNumber: index);
     }
 
+    /// <summary>
+    /// The 1-based position of the network whose stored Id is <paramref name="id"/> ("4" and "4L" are the same Id).
+    /// Null when no network has it; an ArgumentException when several networks have it (then only a position can
+    /// name one).
+    /// </summary>
+    public static int? FindById(string bodyXml, string id)
+    {
+        var wanted = NormalizeId(id);
+        var (_, list) = Load(bodyXml);
+        var matches = Networks(list).Select((n, i) => (Id: NormalizeId(Value(n, "Id")), Index: i + 1)).Where(x => x.Id == wanted).ToList();
+        return matches.Count switch
+        {
+            0 => null,
+            1 => matches[0].Index,
+            _ => throw new ArgumentException($"{matches.Count} networks have the Id '{id}' (numbers {string.Join(", ", matches.Select(m => m.Index))}); name the network by its number instead."),
+        };
+    }
+
+    /// <summary>"4L", "4" and " 4 " are the same network Id.</summary>
+    public static string? NormalizeId(string? id)
+    {
+        var text = id?.Trim();
+        if (string.IsNullOrEmpty(text))
+            return null;
+        return text.EndsWith('L') || text.EndsWith('l') ? text[..^1] : text;
+    }
+
+    /// <summary>The hash of the network at a 1-based position, as <see cref="NwlNetworkSummary.Hash"/> gives it.</summary>
+    public static string NetworkHash(string bodyXml, int index)
+    {
+        var (_, list) = Load(bodyXml);
+        var networks = Networks(list);
+        if (index < 1 || index > networks.Count)
+            throw new ArgumentException($"Network {index} does not exist: the body has {networks.Count} network(s).");
+        return GraphicalBodyInfo.NetworkHash(networks[index - 1]);
+    }
+
+    /// <summary>
+    /// The view of the network at a 1-based position, numbered <paramref name="number"/> in its header. A dry run
+    /// numbers the old and the new version of a moved network the same, so the diff shows only what changed.
+    /// </summary>
+    public static GraphicalView? RenderNetworkView(string bodyXml, int index, int number)
+    {
+        var (root, list) = Load(bodyXml);
+        var networks = Networks(list);
+        if (index < 1 || index > networks.Count)
+            throw new ArgumentException($"Network {index} does not exist: the body has {networks.Count} network(s).");
+        for (var i = 0; i < networks.Count; i++)
+        {
+            if (i != index - 1)
+                networks[i].Remove();
+        }
+        return GraphicalCodeRenderer.RenderView(GraphicalXml.Serialize(root), firstNetworkNumber: number);
+    }
+
     private static (XElement Root, XElement List) Load(string bodyXml)
     {
         var root = GraphicalXml.Parse(bodyXml);

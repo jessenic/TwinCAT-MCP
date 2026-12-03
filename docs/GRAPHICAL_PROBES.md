@@ -202,11 +202,28 @@ type it uses, and that the FBD jump and return are coil flags 4 and 8.
 
 ## 7. Not answered here
 
-- Q8, Q12, Q13 (import options, delete and re-create, name conflicts) and the online part of Q9: not probed.
+- Q12 (delete and re-create) is answered for one route only; see "Restore of a deleted object" below.
+- Q8, Q13 (import options, name conflicts) and the online part of Q9: not probed.
 - Q15 (several CDATA nodes): not probed.
 - 3.1.4024.22: the pinned build hung in the first build.
 - Runtime behaviour: nothing was downloaded, so the flag meanings come from the export and the compiler, not
   from a running PLC.
+
+### Restore of a deleted object (Q12, one route)
+
+`PlcWriteProtocolE2eTests` deletes an FBD function block with an FBD action, an ST method and an INT property
+(Get and Set). The delete takes a backup with the native .TcPOU file. The restore imports that file under the old
+parent with `CreateChild(null, 58, null, file)`.
+
+| Question | Answer | Build |
+|---|---|---|
+| Does the object come back at its old tree path? | yes | 4026, 4026/32 |
+| Does it keep its GUID? | yes | 4026, 4026/32 |
+| Does every part have the hash it had before the delete? | yes (declarations and implementations of all six parts) | 4026, 4026/32 |
+| Where does the file go? | XAE writes it into the PLC project folder, not into the backup folder | 4026, 4026/32 |
+
+The project file lists the object only after a save. A deleted member (an action, method, property or
+transition) has no proven route, so the server refuses to recreate it. 4024 was not run for this probe.
 
 ## 8. What the server does with these results
 
@@ -222,3 +239,7 @@ type it uses, and that the FBD jump and return are coil flags 4 and 8.
 - A CFC body without a stored version may hold dangling connections (a warning), as XAE stores them.
 - An SFC write may change attribute values of the stored chart only.
 - `GraphicalProbeResultTests` checks all of this on the fixtures of section 6.
+- `restore_plc_object_backup` imports the native file of a deleted object that owns its file (the route above;
+  proven for a function block) and refuses
+  to recreate a deleted member.
+- A restore writes through the bare setter, so an item that a broken TypeList unbound can be repaired.

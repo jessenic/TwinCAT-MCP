@@ -344,6 +344,50 @@ with unsaved edits. The tools therefore work like this:
 Because writes now save the object's file, a write is on disk immediately; it no longer
 waits for `save_project` (which is still needed for the project and solution files).
 
+### Write protocol: hashes, dry runs, backups and restore
+
+The four IDE tools that change PLC code (`write_plc_object_declaration`,
+`write_plc_object_implementation`, `edit_plc_object_network`, `delete_plc_object`) follow
+one protocol.
+
+- **Hashes.** `read_plc_object_code` returns `DeclarationHash` and `ImplementationHash`.
+  For a graphical body the hash is `BodyHash` (SHA-256 of the canonical form). For text it
+  is the SHA-256 of the text with LF line ends and no trailing line breaks.
+- **Preconditions.** Pass the hash you read as `expectedTextHash` (declaration, ST body)
+  or `expectedBodyHash` (graphical body). A network edit takes `networkId` and
+  `expectedNetworkHash`; the network index is only a hint. When the object or network
+  changed, the result has `Conflict=true`, `CurrentHash` and `CurrentView`, and nothing
+  is written. Deletes take `expectedDeclarationHash` and `expectedImplementationHash`.
+- **One writer.** Writes, deletes and restores take a named mutex per solution path, so two
+  server processes cannot interleave on one solution.
+- **Dry run.** A dry run returns `Changed`, `Sha256Before`, `Sha256After`, `Diff` (per
+  network for FBD/LD, a whole-view diff for CFC/SFC, a text diff for ST), `Counts`
+  (added, removed, changed), the validator report and `XmlChangedOutsideView`. It never
+  returns the raw XML.
+- **Backup.** Before every write and delete the server writes a backup folder under
+  `%LOCALAPPDATA%\TwinCatMcp\plc-backup\<time>_<project>_<object>\`. It holds the
+  declaration and implementation of the object and of every child, read from the IDE, and
+  `manifest.json` (tree path, kind, language, GUID, children, hashes, operation, unsaved
+  changes). A delete also stores the native file and a PLCopen export. Results return
+  `BackupPath`; `PreviousText` is inline only up to 4000 characters. Old backups are
+  pruned by age (`PlcBackupMaxAgeDays`, default 30) and count (`PlcBackupMaxCount`,
+  default 300). `PlcBackupRoot` or `TWINCAT_MCP_PLC_BACKUP` moves the folder.
+- **Write.** A write is refused while the PLC is logged in. A modal dialog returns
+  `Blocked` with the dialog title; the write is not retried. After a setter exception
+  the server reads back and sets `Applied` or `MayHaveApplied` from the hash. Open editors
+  of the object and its children are listed in `Warnings`.
+- **Mismatch.** When the read-back differs, the result has both diffs and the backup
+  path. The server restores the old text only with `restoreOnMismatch=true`.
+- **Audit.** Each outcome is an audit entry with the tree path as subject and the hashes,
+  the backup path, dry run or real, and the verification outcome.
+- **Restore.** `restore_plc_object_backup` takes a backup folder. Run it with
+  `dryRun=true` first: it lists each part as `Write`, `Unchanged`, `Missing` or `Refused`
+  with a diff. The restore writes through the same pipeline and reports each part as
+  `Restored`, `NotRestored` or `Unknown`. It takes a backup of the current state first. A
+  deleted object that owns its file (a POU, GVL or DUT) comes back by importing the
+  native file; this was tested for a function block on 4026 (GUID and every hash kept).
+  A deleted member (action, method, property, transition) is not recreated.
+
 ### Visualizations
 
 XAE's automation interface exposes no visualization content, so these tools work on the

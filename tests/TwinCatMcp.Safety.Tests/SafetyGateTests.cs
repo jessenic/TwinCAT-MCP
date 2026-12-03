@@ -237,4 +237,17 @@ public sealed class SafetyGateTests : IDisposable
         var open = CreateGate();
         Assert.Equal(SafetyVerdict.Allowed, open.CheckHmiServerTargets([null, "x"], "HmiMapSymbol", "HMI").Verdict);
     }
+
+    [Fact]
+    public void The_outcome_of_an_operation_is_audited_with_its_details()
+    {
+        var gate = CreateGate();
+        gate.RecordOutcome("WritePlcObjectImplementation", "TIPC^Plc1^Plc1 Project^POUs^MAIN", "{\"Verification\":\"verified\"}");
+
+        var lines = File.ReadAllLines(_logPath);
+        Assert.Single(lines);
+        Assert.Contains("WritePlcObjectImplementation", lines[0]);
+        Assert.Contains("POUs^MAIN", lines[0]);
+        Assert.Contains("verified", lines[0]);
+    }
 }

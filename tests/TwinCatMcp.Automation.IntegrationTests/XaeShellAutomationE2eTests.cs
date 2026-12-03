@@ -38,6 +38,8 @@ public sealed class XaeShellAutomationE2eTests : IAsyncLifetime
     private readonly StaThreadDispatcher _dispatcher = new();
     private readonly ITestOutputHelper _output;
     private XaeShellSession? _session;
+    // PLC backups of this test go here, not into the user's backup folder.
+    private readonly string _backups = Path.Combine(Path.GetTempPath(), $"twincat-mcp-e2e-backups-{Guid.NewGuid():N}");
 
     public XaeShellAutomationE2eTests(ITestOutputHelper output)
     {
@@ -48,7 +50,7 @@ public sealed class XaeShellAutomationE2eTests : IAsyncLifetime
     {
         _session = new XaeShellSession(
             _dispatcher,
-            Options.Create(new AutomationOptions { ShowIde = false }),
+            Options.Create(new AutomationOptions { ShowIde = false, PlcBackupRoot = _backups }),
             NullLogger<XaeShellSession>.Instance);
         return Task.CompletedTask;
     }
@@ -57,6 +59,8 @@ public sealed class XaeShellAutomationE2eTests : IAsyncLifetime
     {
         if (_session is not null)
             await _session.DisposeAsync();
+        try { if (Directory.Exists(_backups)) Directory.Delete(_backups, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _output.WriteLine("backups not removed: " + ex.Message); }
         _dispatcher.Dispose();
     }
 

@@ -69,11 +69,14 @@ public sealed record TreePathValidation(bool Exists, string? TreePath, string? K
 /// <param name="DeclarationFile">The file the declaration was written to instead of being returned.</param>
 /// <param name="ImplementationLength">Characters of the implementation as returned or written to the file.</param>
 /// <param name="NotRenderedCount">For a graphical body: how many stored values with a meaning ImplementationView does not show (listed in its NOT RENDERED footer).</param>
+/// <param name="DeclarationHash">SHA-256 of the declaration with line ends made LF and trailing line breaks dropped: pass it as expectedTextHash to write_plc_object_declaration.</param>
+/// <param name="ImplementationHash">The same for an ST body; for a graphical body it equals Body.BodyHash. Pass it as expectedTextHash or expectedBodyHash to write_plc_object_implementation.</param>
 public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string? Kind, string? Declaration, string? Implementation, string? Error,
     string? ImplementationLanguage = null, string? ImplementationView = null,
     IReadOnlyList<TwinCatMcp.Source.NwlNetworkInfo>? Networks = null, int? Network = null,
     TwinCatMcp.Source.CodeFileInfo? ImplementationFile = null, TwinCatMcp.Source.CodeFileInfo? DeclarationFile = null, int? ImplementationLength = null,
-    int? NotRenderedCount = null, TwinCatMcp.Source.GraphicalBodyInfo? Body = null, string? Notice = null);
+    int? NotRenderedCount = null, TwinCatMcp.Source.GraphicalBodyInfo? Body = null, string? Notice = null,
+    string? DeclarationHash = null, string? ImplementationHash = null);
 
 /// <summary>
 /// Outcome of writing declaration/implementation text through the Automation Interface.
@@ -92,7 +95,49 @@ public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string
 /// <param name="Repairs">Graphical bodies: what the server changed in the inserted or changed parts before writing (Ids, list typing, TypeList, ...).</param>
 /// <param name="Removals">Graphical bodies: what the edit removes, by network and operand name (or CFC element).</param>
 /// <param name="RemovalCount">Graphical bodies: the number to pass as allowRemoval when the removals are intended.</param>
+/// <param name="Conflict">The object (or the named network) is not the version the caller read: nothing was written. <see cref="CurrentHash"/> and <see cref="CurrentView"/> show what it is now.</param>
+/// <param name="Sha256Before">Hash of the text before the write (the hash reads return).</param>
+/// <param name="Sha256After">After a write: hash of the text read back. Dry run: the hash the text would have.</param>
+/// <param name="Changed">Dry run: the write would change the code.</param>
+/// <param name="Diff">Dry run: unified diff of the rendered view (per network for FBD/LD) or of the text; on a read-back mismatch the diff from before to what was asked for.</param>
+/// <param name="Counts">Dry run: networks (or lines) added, removed and changed.</param>
+/// <param name="XmlChangedOutsideView">Dry run: the XML changes but the rendered view does not.</param>
+/// <param name="ChangedOutsideView">Dry run, FBD/LD: the networks whose XML changes while their view does not.</param>
+/// <param name="StoredDiff">Read-back mismatch: diff from what was asked for to what is stored.</param>
+/// <param name="BackupPath">The backup folder taken before the write (declaration and implementation of the object and every child, manifest.json).</param>
+/// <param name="Blocked">XAE showed a dialog during the write; <see cref="BlockingDialog"/> names it. The server never answers it.</param>
+/// <param name="MayHaveApplied">The state after the write could not be read back: the write may or may not have landed.</param>
+/// <param name="RestoreState">restoreOnMismatch: "Restored", "NotRestored" or "Unknown".</param>
+/// <param name="OpenEditors">Editors of the object's file that were open before the write.</param>
 public sealed record PlcCodeWriteResult(bool Applied, bool Succeeded, string TreePath, string? PreviousText, string SafetyReason, string? Error,
     bool Verified = false, string? StoredState = null, int? StoredLength = null, bool? OnDisk = null, string? File = null, int Attempts = 0,
     IReadOnlyList<string>? Warnings = null, TwinCatMcp.Source.CodeFileInfo? PreviousTextFile = null,
-    IReadOnlyList<string>? Repairs = null, IReadOnlyList<string>? Removals = null, int? RemovalCount = null);
+    IReadOnlyList<string>? Repairs = null, IReadOnlyList<string>? Removals = null, int? RemovalCount = null,
+    bool Conflict = false, string? CurrentHash = null, string? CurrentView = null,
+    string? Sha256Before = null, string? Sha256After = null, bool? Changed = null, string? Diff = null, PlcChangeCounts? Counts = null,
+    bool? XmlChangedOutsideView = null, IReadOnlyList<string>? ChangedOutsideView = null, string? StoredDiff = null,
+    string? BackupPath = null, bool Blocked = false, string? BlockingDialog = null, bool MayHaveApplied = false, string? RestoreState = null,
+    IReadOnlyList<string>? OpenEditors = null);
+
+/// <summary>Outcome of delete_plc_object.</summary>
+/// <param name="Parts">The object and its children (actions, methods, properties, accessors, transitions) that the delete removes.</param>
+/// <param name="BackupPath">The backup folder: every part's declaration and implementation from the IDE, the native file, a PLCopen export and manifest.json.</param>
+/// <param name="Conflict">The object is not the version the caller read: nothing was deleted.</param>
+public sealed record PlcDeleteResult(bool Applied, bool Succeeded, string TreePath, string SafetyReason, string? Error, string? Detail,
+    IReadOnlyList<string>? Parts = null, string? BackupPath = null, bool Conflict = false, string? CurrentHash = null,
+    string? DeclarationHash = null, string? ImplementationHash = null, IReadOnlyList<string>? Warnings = null,
+    bool Blocked = false, string? BlockingDialog = null);
+
+/// <summary>One part of a restore.</summary>
+/// <param name="Aspect">"declaration", "implementation" or "object".</param>
+/// <param name="State">Dry run: "Write", "Unchanged", "Missing" or "Refused". Restore: "Restored", "NotRestored" or "Unknown".</param>
+/// <param name="Diff">Dry run: diff from the current text to the backup.</param>
+public sealed record PlcRestorePartResult(string TreePath, string Aspect, string State, string? Detail = null, string? Diff = null);
+
+/// <summary>Outcome of restore_plc_object_backup.</summary>
+/// <param name="Route">"bodies" (the object exists: its texts are written back), "native-import" (a deleted object is imported from its native file) or "refused".</param>
+/// <param name="PreRestoreBackupPath">The backup of the current state taken before the restore wrote anything.</param>
+/// <param name="GuidRestored">After a native import: the object has the GUID it had.</param>
+public sealed record PlcRestoreResult(bool Applied, bool Succeeded, bool DryRun, string BackupPath, string? TreePath, string Route, string? Error,
+    string SafetyReason, IReadOnlyList<PlcRestorePartResult> Parts, string? PreRestoreBackupPath = null, bool? GuidRestored = null,
+    IReadOnlyList<string>? Warnings = null);

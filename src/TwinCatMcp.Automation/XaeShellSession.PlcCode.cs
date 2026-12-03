@@ -10,7 +10,37 @@ namespace TwinCatMcp.Automation;
 /// <param name="AllowInputMismatch">Write an FBD/LD body although a box gets fewer InputFlags entries than inputs (reported as a warning).</param>
 /// <param name="AllowRemoval">The removal count the caller expects (from a dry run); a graphical write that removes networks, boxes, operands, inputs, CFC elements or connections is refused unless this equals the count.</param>
 /// <param name="Scope">Read after the new text is made: the network a network operation named, so old and new networks are matched by the operation.</param>
-public sealed record PlcCodeWriteOptions(bool DryRun = false, bool AllowInputMismatch = false, int? AllowRemoval = null, Func<GraphicalEditScope?>? Scope = null);
+public sealed record PlcCodeWriteOptions(bool DryRun = false, bool AllowInputMismatch = false, int? AllowRemoval = null, Func<GraphicalEditScope?>? Scope = null)
+{
+    /// <summary>The hash the caller read (BodyHash or the text hash). A different current hash is a conflict: nothing is written.</summary>
+    public string? ExpectedHash { get; init; }
+
+    /// <summary>A further check on the current text (a network operation's network Id and hash); a conflict stops the write.</summary>
+    public Func<string, PlcWriteConflict?>? Precondition { get; init; }
+
+    /// <summary>On a read-back mismatch, write the text from before back (opt-in; the default reports both diffs and the backup).</summary>
+    public bool RestoreOnMismatch { get; init; }
+
+    /// <summary>A restore from a backup: the exact backup text is written (no format guard, no auto-repair) and an unbound item is written with the bare setter.</summary>
+    internal bool Restore { get; init; }
+
+    /// <summary>The caller took the backup already (a restore backs up the whole object once).</summary>
+    internal bool SkipBackup { get; init; }
+}
+
+/// <summary>XAE shows a modal dialog while a PLC call waits. The server never answers it.</summary>
+public sealed class XaeDialogBlockedException(int processId, IReadOnlyList<Hmi.HmiIdeDialog> dialogs, string what)
+    : InvalidOperationException(
+        $"XAE (process {processId}) shows a dialog during {what}: {string.Join("; ", dialogs)}. The server never answers IDE dialogs; " +
+        "answer it in XAE. The call is still waiting there and other XAE tools queue behind it. Whether the change was applied is unknown: " +
+        "read the object back afterwards.")
+{
+    public int ProcessId { get; } = processId;
+    public IReadOnlyList<Hmi.HmiIdeDialog> Dialogs { get; } = dialogs;
+
+    /// <summary>The title of the first dialog.</summary>
+    public string Title => Dialogs.Count > 0 ? Dialogs[0].Title : "";
+}
 
 /// <summary>
 /// Creating PLC objects and writing their code, with the checks that keep a write from being lost without notice.
@@ -130,15 +160,52 @@ public sealed partial class XaeShellSession
     /// single network of a diagram) happens in one step on the IDE thread; an ArgumentException or
     /// FormatException it throws is returned as the refusal reason.
     /// </summary>
-    public Task<PlcCodeWriteResult> WritePlcObjectCodeAsync(
-        string treePath, bool implementation, Func<string, string> newTextFrom, PlcCodeWriteOptions options, string safetyReason, CancellationToken ct) =>
-        RunWatchingDialogsAsync(() => WriteCore(treePath, implementation, newTextFrom, options, safetyReason),
-            $"the write to '{treePath}'", ct);
+    public async Task<PlcCodeWriteResult> WritePlcObjectCodeAsync(
+        string treePath, bool implementation, Func<string, string> newTextFrom, PlcCodeWriteOptions options, string safetyReason, CancellationToken ct)
+    {
+        try
+        {
+            return await RunWatchingDialogsAsync(() => WriteCore(treePath, implementation, newTextFrom, options, safetyReason),
+                $"the write to '{treePath}'", ct);
+        }
+        catch (XaeDialogBlockedException blocked)
+        {
+            // The IDE thread is still inside the call, waiting for the dialog: the state is unknown until it is answered.
+            var setterCalled = !options.DryRun && _pendingSetterCalled;
+            return new PlcCodeWriteResult(Applied: setterCalled, Succeeded: false, treePath, PreviousText: null, safetyReason, blocked.Message,
+                StoredState: setterCalled ? "unknown" : null, Blocked: true, BlockingDialog: blocked.Title, MayHaveApplied: setterCalled,
+                BackupPath: options.DryRun ? null : _pendingBackupPath);
+        }
+    }
 
+    /// <summary>The write protocol, on the IDE thread: one writer per solution across server processes, then <see cref="WriteLocked"/>.</summary>
     private PlcCodeWriteResult WriteCore(string treePath, bool implementation, Func<string, string> newTextFrom, PlcCodeWriteOptions options, string safetyReason)
     {
-        var aspect = implementation ? "implementation" : "declaration";
+        _pendingSetterCalled = false;
+        _pendingBackupPath = null;
         var warnings = new List<string>();
+        IDisposable? writeLock = null;
+        if (!options.DryRun)
+        {
+            writeLock = AcquireWriteLock(warnings, out var busy);
+            if (busy is not null)
+                return new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, busy, Warnings: warnings.Count > 0 ? warnings : null);
+        }
+        try
+        {
+            return WriteLocked(treePath, implementation, newTextFrom, options, safetyReason, warnings);
+        }
+        finally
+        {
+            writeLock?.Dispose();
+        }
+    }
+
+    private PlcCodeWriteResult WriteLocked(string treePath, bool implementation, Func<string, string> newTextFrom, PlcCodeWriteOptions options, string safetyReason,
+        List<string> warnings)
+    {
+        var aspect = implementation ? "implementation" : "declaration";
+        var label = $"{treePath.Split('^')[^1]}/{aspect}";
         string? previous = null;
         string? requested = null; // the text asked for, once it is known
         var attempted = false;  // the setter was called: XAE may have reloaded the file even if it threw
@@ -150,10 +217,14 @@ public sealed partial class XaeShellSession
         IReadOnlyList<string>? repairs = null;
         IReadOnlyList<string>? removals = null;
         int? removalCount = null;
+        string? sha256Before = null;
+        string? backupPath = null;
+        PlcWritePreview? preview = null;
+        IReadOnlyList<string>? openEditors = null;
 
         PlcCodeWriteResult Refuse(string error) =>
             new(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, error, Warnings: warnings.Count > 0 ? warnings : null,
-                Repairs: repairs, Removals: removals, RemovalCount: removalCount);
+                Repairs: repairs, Removals: removals, RemovalCount: removalCount, Sha256Before: sha256Before, BackupPath: backupPath);
 
         try
         {
@@ -162,6 +233,13 @@ public sealed partial class XaeShellSession
             previous = ReadAspect(item, implementation);
             if (previous is null)
                 return Refuse(MissingPlcAspect(treePath, implementation ? "implementation (GVLs/DUTs/folders have no executable body)" : "declaration"));
+            sha256Before = PlcWriteProtocol.Hash(previous);
+
+            // ---- precondition: the caller edits the version it read ----
+            if ((PlcWriteProtocol.CheckExpected(previous, options.ExpectedHash, $"{aspect} of '{treePath}'") ?? options.Precondition?.Invoke(previous)) is { } conflict)
+                return new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, conflict.Message,
+                    Warnings: warnings.Count > 0 ? warnings : null, Conflict: true, CurrentHash: conflict.CurrentHash, CurrentView: conflict.CurrentView,
+                    Sha256Before: sha256Before);
 
             string newText;
             try { newText = newTextFrom(previous) ?? throw new ArgumentException("No text was given."); }
@@ -214,35 +292,81 @@ public sealed partial class XaeShellSession
                     // The server repairs what it can derive in the inserted or changed parts, and refuses a body
                     // that lost networks, boxes, operands, inputs, CFC elements or connections unless the caller
                     // passed the removal count.
-                    var declaration = newFormat == "CFC" ? ReadAspect(item, implementation: false) : null;
-                    var guard = GraphicalWriteGuard.Check(previous, newText, options.Scope?.Invoke(), options.AllowRemoval, options.AllowInputMismatch, declaration);
-                    warnings.AddRange(guard.Warnings);
-                    repairs = guard.Repairs.Count > 0 ? guard.Repairs : null;
-                    removals = guard.Removals.Count > 0 ? guard.Removals : null;
-                    removalCount = guard.RemovalCount > 0 ? guard.RemovalCount : null;
-                    if (guard.Refusal is not null)
-                        return Refuse(guard.Refusal + " Nothing was written.");
-                    newText = guard.Body;
+                    // A restore writes the backup's text exactly as the IDE held it: no rules, no repairs, no removal guard.
+                    if (!options.Restore)
+                    {
+                        var declaration = newFormat == "CFC" ? ReadAspect(item, implementation: false) : null;
+                        var guard = GraphicalWriteGuard.Check(previous, newText, options.Scope?.Invoke(), options.AllowRemoval, options.AllowInputMismatch, declaration);
+                        warnings.AddRange(guard.Warnings);
+                        repairs = guard.Repairs.Count > 0 ? guard.Repairs : null;
+                        removals = guard.Removals.Count > 0 ? guard.Removals : null;
+                        removalCount = guard.RemovalCount > 0 ? guard.RemovalCount : null;
+                        if (guard.Refusal is not null)
+                            return Refuse(guard.Refusal + " Nothing was written.");
+                        newText = guard.Body;
+                    }
                     requested = newText;
                     textToSet = GraphicalXml.PrepareForWrite(newText);
                 }
             }
 
+            // ---- dry run: what the write would change, never the raw XML ----
+            preview = PlcWriteProtocol.Preview(previous, newText, label);
             if (options.DryRun)
-                return new PlcCodeWriteResult(Applied: false, Succeeded: true, treePath, previous, safetyReason, Error: null,
-                    StoredLength: previous.Length, Warnings: warnings.Count > 0 ? warnings : null, Repairs: repairs, Removals: removals, RemovalCount: removalCount);
+                return new PlcCodeWriteResult(Applied: false, Succeeded: true, treePath,
+                    graphical || previous.Length > PlcWriteProtocol.InlineTextLimit ? null : previous, safetyReason, Error: null,
+                    StoredLength: previous.Length, Warnings: warnings.Count > 0 ? warnings : null, Repairs: repairs, Removals: removals, RemovalCount: removalCount,
+                    Sha256Before: preview.Sha256Before, Sha256After: preview.Sha256After, Changed: preview.Changed, Diff: preview.Diff, Counts: preview.Counts,
+                    XmlChangedOutsideView: graphical ? preview.XmlChangedOutsideView : null, ChangedOutsideView: preview.ChangedOutsideView);
+
+            // ---- never while logged in: a code change would become an online change ----
+            switch (PlcLoginState())
+            {
+                case true:
+                    return Refuse("The PLC project is logged in (XAE is in online mode). A code write now would be an online change. Log out in XAE, then retry. Nothing was written.");
+                case null:
+                    warnings.Add("Whether XAE is logged in to the PLC could not be read; the write went ahead.");
+                    break;
+            }
 
             // ---- before the write: nothing of this file may be pending in the IDE only ----
             location = TryLocate(item);
             if (location is null)
             {
                 // Without the file nothing below can protect the text: this is the unverified write that lost code.
-                if (graphical)
+                // A restore is the exception: a body that broke the item's binding (a wrong TypeList GUID) leaves it
+                // without a file, and only the bare setter brings it back (measured in the probes).
+                if (graphical && !options.Restore)
                     return Refuse($"The file that stores '{treePath}' could not be determined, so its documents cannot be saved and the other members of its POU cannot be " +
                                   "protected while XAE reloads the file for a graphical write. Run save_project and retry. Nothing was written.");
-                warnings.Add($"The file that stores '{treePath}' could not be determined: its documents were not saved and the file was not checked (OnDisk is null). " +
-                             "The text is in the IDE only as far as this tool can tell; run save_project and read the object back before a graphical write in the same POU, a build or a close.");
+                warnings.Add(graphical
+                    ? $"The file that stores '{treePath}' could not be determined (the item is unbound). The backup's body was written with the bare setter; " +
+                      "the other members of the POU were not snapshotted. Run save_project and read the object back."
+                    : $"The file that stores '{treePath}' could not be determined: its documents were not saved and the file was not checked (OnDisk is null). " +
+                      "The text is in the IDE only as far as this tool can tell; run save_project and read the object back before a graphical write in the same POU, a build or a close.");
             }
+            else
+            {
+                openEditors = OpenEditorsOf(location.FilePath);
+                if (openEditors.Count > 0)
+                    warnings.Add($"Open in XAE: {string.Join(", ", openEditors)}. On TwinCAT 3.1.4026 a graphical write closes the editors of the POU's file (measured); " +
+                                 "their unsaved text is saved before the write.");
+            }
+
+            // ---- durable backup of the object and its children, read from the IDE ----
+            if (!options.SkipBackup)
+            {
+                try
+                {
+                    backupPath = TakeBackup(item, treePath, "write", aspect, sha256Before, location, forDelete: false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    return Refuse($"The backup before the write could not be written ({ex.Message}). Nothing was written.");
+                }
+                _pendingBackupPath = backupPath;
+            }
+
             if (location is not null)
             {
                 var unsaved = SaveDocumentsOf(location.FilePath);
@@ -274,7 +398,8 @@ public sealed partial class XaeShellSession
             {
                 attempts++;
                 attempted = true;
-                WriteAspect(item, implementation, textToSet);
+                _pendingSetterCalled = true;
+                WriteAspectWatched(item, implementation, textToSet, $"the write to '{treePath}'");
                 set = true;
                 if (location is not null)
                     SaveDocumentsOf(location.FilePath);
@@ -323,32 +448,89 @@ public sealed partial class XaeShellSession
             _written.Record(treePath, implementation, newText, location?.FilePath, location?.Names, previous);
 
             var applied = check.Matches || !PlcCodeComparison.Same(stored, previous);
+            var sha256After = PlcWriteProtocol.Hash(stored);
             string? error = null;
+            string? intendedDiff = null, storedDiff = null, restoreState = null;
             if (!check.Matches)
+            {
                 error = $"The {aspect} of '{treePath}' was set without an error, but reading it back shows that {check.Detail}. " +
                         (check.State is "empty" or "unchanged" ? "The write did not take effect. " : "The object does not hold what was written. ") +
+                        (backupPath is not null ? $"The text from before is in the backup '{backupPath}'. " : "") +
                         "Read the object, then write again.";
+                // Both diffs: what was asked for (from the text before) and what is stored instead (from what was asked for).
+                intendedDiff = preview?.Diff;
+                storedDiff = PlcWriteProtocol.Preview(newText, stored, label).Diff;
+                if (options.RestoreOnMismatch && applied)
+                {
+                    (restoreState, var restoredHash) = RestorePreviousText(sysManager, treePath, implementation, previous, location, warnings);
+                    if (restoredHash is not null)
+                        sha256After = restoredHash;
+                    error += restoreState == "Restored"
+                        ? " restoreOnMismatch: the text from before was written back and read back."
+                        : $" restoreOnMismatch: writing the text from before back did not succeed ({restoreState}); the backup holds it.";
+                    if (restoreState == "Restored")
+                        applied = false;
+                }
+            }
             if (lost.Count > 0)
                 error = (error is null ? "" : error + " ") +
                         $"The write changed other members of '{Path.GetFileName(location!.FilePath)}' and they could not be put back: {string.Join(" | ", lost)}";
 
-            return new PlcCodeWriteResult(applied, Succeeded: error is null, treePath, previous, safetyReason, error,
+            if (backupPath is not null)
+                BackupStore.Complete(backupPath, sha256After, check.Matches ? lost.Count == 0 ? "verified" : "verified, other members changed" : restoreState == "Restored" ? "mismatch, restored" : "mismatch");
+
+            return new PlcCodeWriteResult(applied, Succeeded: error is null, treePath, previous.Length <= PlcWriteProtocol.InlineTextLimit ? previous : null, safetyReason, error,
                 Verified: check.Matches, StoredState: check.State, StoredLength: check.StoredLength, OnDisk: onDisk, File: location?.FilePath,
-                Attempts: attempts, Warnings: warnings.Count > 0 ? warnings : null, Repairs: repairs, Removals: removals, RemovalCount: removalCount);
+                Attempts: attempts, Warnings: warnings.Count > 0 ? warnings : null, Repairs: repairs, Removals: removals, RemovalCount: removalCount,
+                Sha256Before: sha256Before, Sha256After: sha256After, Diff: intendedDiff, StoredDiff: storedDiff, BackupPath: backupPath,
+                RestoreState: restoreState, OpenEditors: openEditors is { Count: > 0 } ? openEditors : null);
+        }
+        catch (XaeDialogBlockedException blocked)
+        {
+            // A dialog stopped the setter or the read-back: never retried, never answered. Reading back would wait for it too.
+            if (backupPath is not null)
+                BackupStore.Complete(backupPath, null, "blocked by a dialog");
+            if (attempted && requested is not null)
+                _written.Record(treePath, implementation, requested, location?.FilePath, location?.Names, previous);
+            return new PlcCodeWriteResult(Applied: attempted, Succeeded: false, treePath, PreviousText: null, safetyReason, blocked.Message,
+                StoredState: attempted ? "unknown" : null, File: location?.FilePath, Warnings: warnings.Count > 0 ? warnings : null,
+                Sha256Before: sha256Before, BackupPath: backupPath, Blocked: true, BlockingDialog: blocked.Title, MayHaveApplied: attempted);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             if (!attempted)
                 return new PlcCodeWriteResult(Applied: false, Succeeded: false, treePath, PreviousText: null, safetyReason, UnwrapComMessage(ex),
-                    Warnings: warnings.Count > 0 ? warnings : null);
+                    Warnings: warnings.Count > 0 ? warnings : null, Sha256Before: sha256Before, BackupPath: backupPath);
 
             // The setter was called. Whether it returned or threw, the object and its file may have changed (a
-            // graphical set reloads the POU file before it can fail), so this is reported as applied with an
-            // unknown state, the text from before is handed back, and the other members are still compared with
-            // the snapshot and put back.
-            var error = set
-                ? $"The {aspect} was set, but verifying it failed: {UnwrapComMessage(ex)} The state of '{treePath}' is unknown; read it before continuing."
-                : $"Setting the {aspect} failed: {UnwrapComMessage(ex)} XAE may have changed '{treePath}' or reloaded its file before failing; read it before continuing.";
+            // graphical set reloads the POU file before it can fail). Read it back: Applied is false only when the
+            // object holds the text from before; the backup holds that text in every case. The other members are
+            // still compared with the snapshot and put back.
+            string? after = null;
+            try
+            {
+                if (sysManager is not null)
+                    after = ReadAspectWatched(ComInvoke(sysManager, "LookupTreeItem", treePath)!, implementation, $"the read-back of '{treePath}'");
+            }
+            catch (Exception readEx) when (readEx is not OperationCanceledException)
+            {
+                _logger.LogDebug(readEx, "Reading '{TreePath}' back after a failed write failed too.", treePath);
+            }
+            var afterHash = after is null ? null : PlcWriteProtocol.Hash(after);
+            var unchanged = afterHash is not null && afterHash == sha256Before;
+            var landed = after is not null && requested is not null && PlcCodeComparison.Same(requested, after);
+            var state = after is null ? "unknown" : unchanged ? "unchanged" : landed ? "match" : "different";
+            var error = (set
+                ? $"The {aspect} was set, but verifying it failed: {UnwrapComMessage(ex)}"
+                : $"Setting the {aspect} failed: {UnwrapComMessage(ex)}") +
+                (state switch
+                {
+                    "unchanged" => " Reading it back shows the text from before: nothing was applied.",
+                    "match" => " Reading it back shows the new text.",
+                    "different" => " Reading it back shows other text than before and than was asked for.",
+                    _ => $" It could not be read back; the state of '{treePath}' is unknown. Read it before continuing.",
+                }) +
+                (backupPath is not null ? $" The text from before is in the backup '{backupPath}'." : "");
             if (snapshot is not null && !restored && sysManager is not null && location is not null)
             {
                 var lost = new List<string>();
@@ -360,11 +542,42 @@ public sealed partial class XaeShellSession
                 if (lost.Count > 0)
                     error += $" Other members of '{Path.GetFileName(location.FilePath)}' changed and could not be put back: {string.Join(" | ", lost)}";
             }
-            // The state is unknown, so the next save or build compares the object with what was asked for.
-            if (requested is not null)
+            // The next save or build compares the object with what was asked for.
+            if (requested is not null && !unchanged)
                 _written.Record(treePath, implementation, requested, location?.FilePath, location?.Names, previous);
-            return new PlcCodeWriteResult(Applied: true, Succeeded: false, treePath, PreviousText: previous, safetyReason, error,
-                StoredState: "unknown", File: location?.FilePath, Warnings: warnings.Count > 0 ? warnings : null);
+            if (backupPath is not null)
+                BackupStore.Complete(backupPath, afterHash, $"setter failed; read back: {state}");
+            return new PlcCodeWriteResult(Applied: !unchanged, Succeeded: false, treePath,
+                PreviousText: previous is { Length: <= PlcWriteProtocol.InlineTextLimit } ? previous : null, safetyReason, error,
+                StoredState: state, File: location?.FilePath, Warnings: warnings.Count > 0 ? warnings : null,
+                Sha256Before: sha256Before, Sha256After: afterHash, BackupPath: backupPath, MayHaveApplied: after is null);
+        }
+    }
+
+    /// <summary>
+    /// restoreOnMismatch: writes the text from before back after a read-back mismatch and reads it back. Returns
+    /// "Restored", "NotRestored" or "Unknown" and the hash now held (null when unknown).
+    /// </summary>
+    private (string State, string? Hash) RestorePreviousText(object sysManager, string treePath, bool implementation, string previous,
+        PlcFileLocation? location, List<string> warnings)
+    {
+        try
+        {
+            var item = ComInvoke(sysManager, "LookupTreeItem", treePath)!;
+            var text = GraphicalCodeRenderer.RootTag(previous) is not null ? GraphicalXml.PrepareForWrite(previous) : previous;
+            WriteAspectWatched(item, implementation, text, $"the restore of '{treePath}'");
+            if (location is not null)
+                SaveDocumentsOf(location.FilePath);
+            var now = ReadAspectWatched(ComInvoke(sysManager, "LookupTreeItem", treePath)!, implementation, $"the read-back of '{treePath}'") ?? "";
+            var restoredOk = PlcCodeComparison.Same(previous, now);
+            if (restoredOk)
+                _written.Record(treePath, implementation, previous, location?.FilePath, location?.Names);
+            return (restoredOk ? "Restored" : "NotRestored", PlcWriteProtocol.Hash(now));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            warnings.Add($"Writing the text from before back failed: {UnwrapComMessage(ex)}");
+            return ("Unknown", null);
         }
     }
 
@@ -869,11 +1082,50 @@ public sealed partial class XaeShellSession
                 break;
             var pid = XaeProcessId;
             if (pid > 0 && Hmi.HmiIdeGuard.FindModalDialogs(pid) is { Count: > 0 } dialogs)
-                throw new InvalidOperationException(
-                    $"XAE (process {pid}) shows a dialog during {what}: {string.Join("; ", dialogs)}. The server never answers IDE dialogs; " +
-                    "answer it in XAE. The call is still waiting there and other XAE tools queue behind it. Whether the change was applied is unknown: " +
-                    "read the object back afterwards.");
+                throw new XaeDialogBlockedException(pid, dialogs, what);
         }
         return await call;
+    }
+
+    /// <summary>
+    /// Sets a declaration or implementation. While XAE rejects the call as busy, it is retried, but a modal dialog of
+    /// the XAE process ends the wait at once with <see cref="XaeDialogBlockedException"/> instead of retrying for a
+    /// minute: the dialog is reported, never answered.
+    /// </summary>
+    private void WriteAspectWatched(object item, bool implementation, string text, string what)
+        => RetryWatchingDialogs<object?>(() =>
+        {
+            if (implementation)
+                ((ITcPlcImplementation)item).ImplementationText = text;
+            else
+                ((ITcPlcDeclaration)item).DeclarationText = text;
+            return null;
+        }, what);
+
+    /// <summary>Reads a declaration or implementation like <see cref="ReadAspect"/>, ending the busy retry when a dialog shows.</summary>
+    private string? ReadAspectWatched(object item, bool implementation, string what)
+        => implementation
+            ? item is ITcPlcImplementation impl ? RetryWatchingDialogs(() => impl.ImplementationText, what) ?? "" : null
+            : item is ITcPlcDeclaration decl ? RetryWatchingDialogs(() => decl.DeclarationText, what) ?? "" : null;
+
+    private T RetryWatchingDialogs<T>(Func<T> call, string what, int maxAttempts = 120, int delayMs = 500)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return call();
+            }
+            catch (Exception ex) when (IsComBusy(ex) || (ex is MissingMemberException && (ex.Message.Contains("0x80010001", StringComparison.OrdinalIgnoreCase) ||
+                                                                                         ex.Message.Contains("0x8001010A", StringComparison.OrdinalIgnoreCase))))
+            {
+                var pid = XaeProcessId;
+                if (pid > 0 && Hmi.HmiIdeGuard.FindModalDialogs(pid) is { Count: > 0 } dialogs)
+                    throw new XaeDialogBlockedException(pid, dialogs, what);
+                if (attempt >= maxAttempts)
+                    throw;
+                Thread.Sleep(delayMs);
+            }
+        }
     }
 }
