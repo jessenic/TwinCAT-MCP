@@ -118,7 +118,51 @@ public static class NwlValidator
         var before = oldRoot is null ? [] : Collect(oldRoot, i => $"n{i + 1}");
         var after = Collect(newRoot, j => alignment.NewToOld[j] is { } o ? $"n{o + 1}" : $"new{j + 1}");
         var removal = Removal(oldNets, newNets, alignment, scope, allowRemoval);
-        return GraphicalRules.Result(body, before, after, repairs, removal);
+        var result = GraphicalRules.Result(body, before, after, repairs, removal);
+        var retyped = BoxTypeChanges(oldNets, newNets, alignment);
+        return retyped.Count == 0 ? result : result with { Refused = [.. result.Refused, .. retyped] };
+    }
+
+    /// <summary>
+    /// A box that keeps its Id but shows another BoxType. XAE never refills Instance.Type or the pin lists, so a
+    /// changed type with the old pins and cache is a box the compiler reads with the wrong interface. The change
+    /// goes through edit_plc_network_elements change_fb_type, which rebuilds the box (with a new Id).
+    /// </summary>
+    private static List<GraphicalViolation> BoxTypeChanges(List<XElement> oldNets, List<XElement> newNets, Alignment alignment)
+    {
+        var found = new List<GraphicalViolation>();
+        for (var j = 0; j < newNets.Count; j++)
+        {
+            if (alignment.Kind[j] != NetworkMatch.Changed || alignment.NewToOld[j] is not { } o)
+                continue;
+            var oldBoxes = new Dictionary<long, (string Type, bool Call)>();
+            foreach (var box in oldNets[o].Descendants("o").Where(b => TypeOf(b) == "BoxTreeBox"))
+            {
+                if (IdOf(box) is { } id and >= 1 and <= MaxCheckedId)
+                    oldBoxes.TryAdd(id, (Unquote(FieldValue(box, "BoxType")).Trim(), IsCall(box)));
+            }
+            foreach (var box in newNets[j].Descendants("o").Where(b => TypeOf(b) == "BoxTreeBox"))
+            {
+                if (IdOf(box) is not { } id || !oldBoxes.TryGetValue(id, out var old))
+                    continue;
+                var newType = Unquote(FieldValue(box, "BoxType")).Trim();
+                // Operators (AND, OR, ADD ...) have no instance and no declared pins; only calls carry an interface.
+                if (string.Equals(old.Type, newType, StringComparison.OrdinalIgnoreCase) || !(old.Call || IsCall(box)))
+                    continue;
+                found.Add(new GraphicalViolation("box-type", GraphicalRuleAction.Enforce, $"network {j + 1}{TitleOf(newNets[j])}, box {newType} id {id}L",
+                    $"the box type changed from {old.Type} to {newType} on the same box. XAE does not rebuild Instance.Type or the pin lists, so the box would keep " +
+                    "the old interface. Use edit_plc_network_elements with change_fb_type for a function block, or write the call as a new box with a new Id.")
+                {
+                    Scope = $"new{j + 1}",
+                    Detail = id.ToString(CultureInfo.InvariantCulture),
+                });
+            }
+        }
+        return found;
+
+        static bool IsCall(XElement box)
+            => Unquote(FieldValue(box, "CallType")).Trim() is var callType
+               && (callType.Equals("FunctionBlock", StringComparison.OrdinalIgnoreCase) || callType.Equals("Function", StringComparison.OrdinalIgnoreCase));
     }
 
     // ---- alignment ------------------------------------------------------------------------------------------
@@ -417,7 +461,7 @@ public static class NwlValidator
             var shorter = before.Inputs.Where(b => after.Inputs.TryGetValue(b.Key, out var now) && now.Count < b.Value.Count).ToList();
             foreach (var (path, (name, inputs)) in shorter)
                 parts.Add($"box {name} at {path}: {inputs} -> {after.Inputs[path].Count} inputs");
-            var lostFlags = GraphicalRemovalReport.Lost(before.Flags, after.Flags);
+            var lostFlags = LostFlags(before.Flags, after.Flags);
             if (lostFlags.Count > 0)
                 parts.Add($"no longer there: {GraphicalRemovalReport.Names(lostFlags)}");
             var cutTexts = TextCuts(oldNets[alignment.NewToOld[j]!.Value], newNets[j]);
@@ -430,14 +474,55 @@ public static class NwlValidator
         return GraphicalRemovalReport.From(count, items, requested, allowRemoval);
     }
 
-    private sealed record Measures(List<string> Boxes, List<string> Operands, Dictionary<string, (string Name, int Count)> Inputs, List<string> Flags);
+    /// <summary>One meaning of a flag value, with the element it acts on (its Id; for an InputFlags entry the item that feeds the input).</summary>
+    private sealed record FlagUse(string Text, string? Owner);
+
+    private sealed record Measures(List<string> Boxes, List<string> Operands, Dictionary<string, (string Name, int Count)> Inputs, List<FlagUse> Flags);
+
+    /// <summary>
+    /// The flags that are gone. A flag is kept when the same meaning is on an element with the same name (the body
+    /// was rewritten with new Ids), or when the element it acted on (same Id) still has a flag: a renamed operand, a
+    /// jump to a renamed label, a set coil made a reset coil or a negation made an edge is a change, not a removal.
+    /// </summary>
+    private static List<string> LostFlags(List<FlagUse> before, List<FlagUse> after)
+    {
+        var left = after.ToList();
+        var rest = new List<FlagUse>();
+        foreach (var flag in before)
+        {
+            var i = left.FindIndex(a => a.Text == flag.Text);
+            if (i >= 0) left.RemoveAt(i);
+            else rest.Add(flag);
+        }
+        var lost = new List<string>();
+        foreach (var flag in rest)
+        {
+            var i = flag.Owner is null ? -1 : left.FindIndex(a => a.Owner == flag.Owner);
+            if (i >= 0) left.RemoveAt(i);
+            else lost.Add(flag.Text);
+        }
+        return lost;
+    }
+
+    /// <summary>The Id of the element a Flags object acts on.</summary>
+    private static string? FlagOwnerId(XElement flagsObject)
+    {
+        if (flagsObject.Parent is { Name.LocalName: "l2" } list && (string?)list.Attribute("n") == "InputFlags" && list.Parent is { } box)
+        {
+            var index = list.Elements().TakeWhile(e => e != flagsObject).Count();
+            var item = Field(box, "InputItems")?.Elements().ElementAtOrDefault(index);
+            var feeder = item is not null && TypeOf(item) == "BoxTreeOperand" && Field(item, "Operand") is { Name.LocalName: "o" } operand ? operand : item;
+            return feeder is null ? null : FieldValue(feeder, "Id");
+        }
+        return flagsObject.Parent is { } owner ? FieldValue(owner, "Id") : null;
+    }
 
     private static Measures Measure(XElement network)
     {
         var boxes = new List<string>();
         var operands = new List<string>();
         var inputs = new Dictionary<string, (string, int)>(StringComparer.Ordinal);
-        var flags = new List<string>();
+        var flags = new List<FlagUse>();
         foreach (var o in network.Descendants("o"))
         {
             switch (TypeOf(o))
@@ -451,7 +536,8 @@ public static class NwlValidator
                     operands.Add(Unquote(FieldValue(o, "Operand")).Trim());
                     break;
                 case "Flags" when FlagsValue(o) is var value and not 0 && FlagOwner(o, network) is { } owner:
-                    flags.AddRange(FlagMeanings(value, o).Select(meaning => $"{meaning} on {owner}"));
+                    var ownerId = FlagOwnerId(o);
+                    flags.AddRange(FlagMeanings(value, o).Select(meaning => new FlagUse($"{meaning} on {owner}", ownerId)));
                     break;
             }
         }

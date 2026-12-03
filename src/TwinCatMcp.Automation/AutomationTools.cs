@@ -264,13 +264,14 @@ public static class AutomationTools
         [Description("With toFile: absolute local path of the directory for the files (created if missing; not a TwinCAT/Windows system folder, no network or \\\\?\\ path). Default: %TEMP%\\TwinCatMcp\\plc-code. Existing files are never overwritten.")] string? outputDirectory = null,
         [Description("Return ImplementationView for graphical bodies. Default true; set false to save output when only the XML is needed.")] bool includeView = true,
         [Description("Return whole-body graphical XML inline even when it is longer than the inline limit (50,000 characters). Default false: Notice then says how to read it by network or as a file.")] bool inlineLargeBody = false,
+        [Description("FBD/LD only: also return Elements, the assignments, coils, boxes, pins and operands with the Ids that edit_plc_network_elements takes (of the selected network only, when network= is given). Default false.")] bool listElements = false,
         CancellationToken cancellationToken = default)
     {
         var result = await session.ReadPlcObjectCodeAsync(treePath, cancellationToken);
         if (!result.Succeeded)
             return Serialize(result);
         var shaped = TwinCatMcp.Source.PlcCodeOutput.Shape(treePath.Split('^')[^1], result.Declaration, result.Implementation,
-            new TwinCatMcp.Source.CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView, inlineLargeBody));
+            new TwinCatMcp.Source.CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView, inlineLargeBody, listElements));
         return Serialize(result with
         {
             Declaration = shaped.Declaration,
@@ -284,6 +285,7 @@ public static class AutomationTools
             NotRenderedCount = shaped.NotRenderedCount,
             Body = shaped.Body,
             Notice = shaped.Notice,
+            Elements = shaped.Elements,
         });
     }
 
@@ -550,12 +552,14 @@ public static class AutomationTools
     public static async Task<string> EditPlcObject(
         XaeShellSession session,
         SafetyGate safety,
+        TwinCatMcp.Source.PlcProjectIndex index,
         [Description("Tree path of the object (POU, method, action, property accessor, GVL or DUT).")] string treePath,
         [Description("The complete new declaration. Omit to leave it.")] string? newDeclarationText = null,
         [Description("Absolute path of a strict UTF-8 file with the new declaration, instead of newDeclarationText.")] string? newDeclarationTextFile = null,
         [Description("The complete new implementation (ST, or graphical XML of the same storage format). Omit to leave it. Not together with networkOperations.")] string? newImplementationText = null,
         [Description("Absolute path of a strict UTF-8 file with the new implementation, instead of newImplementationText.")] string? newImplementationTextFile = null,
         [Description("FBD/LD only: network operations applied in order to the current body, instead of a whole body. Each names its network by networkId (recommended, with expectedNetworkHash) or network.")] PlcNetworkOperation[]? networkOperations = null,
+        [Description("FBD/LD only: the operations of edit_plc_network_elements (rename_operand, set_pin_modifier, add_fb_call, ...), applied in order to the current body. Types and instances are checked against the new declaration when one is given.")] TwinCatMcp.Source.NwlElementOperation[]? elementOperations = null,
         [Description("DeclarationHash from the read. A different current hash is a conflict and nothing is written.")] string? expectedDeclarationHash = null,
         [Description("ImplementationHash (Body.BodyHash for a graphical body) from the read. A different current hash is a conflict and nothing is written.")] string? expectedImplementationHash = null,
         [Description("FBD/LD/CFC: the number of removals the implementation may make, as RemovalCount from a dry run.")] int? allowRemoval = null,
@@ -569,10 +573,11 @@ public static class AutomationTools
             : TwinCatMcp.Source.ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile));
         var body = newImplementationText is null && newImplementationTextFile is null ? null
             : TwinCatMcp.Source.ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile));
-        if (body is not null && networkOperations is { Length: > 0 })
-            throw new ArgumentException("Give a new implementation or networkOperations, not both.");
-        if (declaration is null && body is null && networkOperations is not { Length: > 0 })
-            throw new ArgumentException("Give newDeclarationText, newImplementationText or networkOperations (or their file variants).");
+        if ((body is not null ? 1 : 0) + (networkOperations is { Length: > 0 } ? 1 : 0) + (elementOperations is { Length: > 0 } ? 1 : 0) > 1)
+            throw new ArgumentException("Give one of a new implementation, networkOperations or elementOperations.");
+        if (declaration is null && body is null && networkOperations is not { Length: > 0 } && elementOperations is not { Length: > 0 })
+            throw new ArgumentException("Give newDeclarationText, newImplementationText, networkOperations or elementOperations (or their file variants).");
+        var elementOps = elementOperations is { Length: > 0 } ? TwinCatMcp.Source.NwlEditor.Normalize(elementOperations) : null;
         var mode = PlcEditTransaction.ParseVerify(verify);
 
         IReadOnlyList<PlcNetworkOperation>? operations = null;
@@ -591,6 +596,8 @@ public static class AutomationTools
 
         TwinCatMcp.Source.GraphicalEditScope? scope = null;
         var hints = new List<string>();
+        TwinCatMcp.Source.NwlEditResult? elementEdit = null;
+        var symbols = elementOps is null ? null : await PlcSymbolContexts.ForObjectAsync(session, index, treePath, declaration, cancellationToken);
         var request = new PlcEditRequest
         {
             Declaration = declaration,
@@ -600,9 +607,19 @@ public static class AutomationTools
                     hints.Clear();
                     return PlcEditTransaction.ApplyNetworkOperations(current, operations, treePath, hints, out scope);
                 }
+                : elementOps is not null ? current =>
+                {
+                    if (!TwinCatMcp.Source.NwlNetworks.IsNwl(current))
+                        throw new ArgumentException($"'{treePath}' has no FBD/LD body; element operations work on FBD/LD only.");
+                    elementEdit = TwinCatMcp.Source.NwlEditor.Apply(current, elementOps, symbols);
+                    scope = elementEdit.Scope;
+                    return elementEdit.Body;
+                }
                 : null,
-            ImplementationPrecondition = operations is null ? null : current => PlcEditTransaction.CheckNetworks(current, operations),
-            Scope = operations is null ? null : () => scope,
+            ImplementationPrecondition = operations is not null ? current => PlcEditTransaction.CheckNetworks(current, operations)
+                : elementOps is not null ? current => PlcNetworkElementTools.CheckNetworks(current, elementOps)
+                : null,
+            Scope = operations is null && elementOps is null ? null : () => scope,
             ExpectedDeclarationHash = expectedDeclarationHash,
             ExpectedImplementationHash = expectedImplementationHash,
             AllowRemoval = allowRemoval,
@@ -614,11 +631,13 @@ public static class AutomationTools
         var result = await session.EditPlcObjectAsync(treePath, request, decision.Reason, cancellationToken);
         if (hints.Count > 0)
             result = result with { Warnings = [.. hints, .. result.Warnings ?? []] };
+        if (elementEdit is not null)
+            result = result with { Notes = elementEdit.Notes, Unchecked = elementEdit.Unchecked.Count > 0 ? elementEdit.Unchecked : null };
         // Large previous texts go to files, as for the single-part writes.
         result = result with
         {
             Declaration = result.Declaration is null ? null : PreviousToFile(result.Declaration, treePath, "declaration", toFile: newDeclarationTextFile is not null),
-            Implementation = result.Implementation is null ? null : PreviousToFile(result.Implementation, treePath, "implementation", toFile: newImplementationTextFile is not null || operations is not null),
+            Implementation = result.Implementation is null ? null : PreviousToFile(result.Implementation, treePath, "implementation", toFile: newImplementationTextFile is not null || operations is not null || elementOps is not null),
         };
         safety.RecordOutcome("EditPlcObject", treePath, PlcWriteProtocol.AuditDetails(dryRun,
             result.Implementation?.Sha256Before ?? result.Declaration?.Sha256Before, result.ImplementationHash ?? result.DeclarationHash, result.BackupPath,

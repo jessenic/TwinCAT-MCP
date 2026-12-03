@@ -76,7 +76,7 @@ public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string
     IReadOnlyList<TwinCatMcp.Source.NwlNetworkInfo>? Networks = null, int? Network = null,
     TwinCatMcp.Source.CodeFileInfo? ImplementationFile = null, TwinCatMcp.Source.CodeFileInfo? DeclarationFile = null, int? ImplementationLength = null,
     int? NotRenderedCount = null, TwinCatMcp.Source.GraphicalBodyInfo? Body = null, string? Notice = null,
-    string? DeclarationHash = null, string? ImplementationHash = null);
+    string? DeclarationHash = null, string? ImplementationHash = null, IReadOnlyList<TwinCatMcp.Source.NwlElementInfo>? Elements = null);
 
 /// <summary>
 /// Outcome of writing declaration/implementation text through the Automation Interface.
@@ -167,7 +167,7 @@ public sealed record PlcEditResult(bool Applied, bool Succeeded, bool DryRun, st
     PlcEditVerification? Verification = null, bool RolledBack = false, IReadOnlyList<PlcRestorePartResult>? Rollback = null,
     bool ObjectBlocked = false, string? Persistence = null, AutomationOperationResult? Save = null,
     bool Conflict = false, string? CurrentHash = null, bool Blocked = false, string? BlockingDialog = null,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null, IReadOnlyList<string>? Notes = null, IReadOnlyList<string>? Unchecked = null);
 
 /// <summary>Outcome of restore_plc_object_backup.</summary>
 /// <param name="Route">"bodies" (the object exists: its texts are written back), "native-import" (a deleted object is imported from its native file) or "refused".</param>

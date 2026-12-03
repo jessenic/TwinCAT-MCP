@@ -222,7 +222,9 @@ Removal guard: a write that drops a network, a box or an operand from a network,
 of a box, a negation, set, reset, edge, jump or return flag, or a CFC element or connection
 is refused. So is a write that clears a network's title, comment or label, or cuts a
 comment to less than half of its length. A network that only moved to another place is
-not a removal. `Removals` names what would go, by
+not a removal. A flag that is still on the same element (same Id) with another meaning is
+a change, not a removal: a renamed operand, a jump to a renamed label, a set coil made a
+reset coil. A flag that is cleared is a removal. `Removals` names what would go, by
 network and operand name, and `RemovalCount` is the number to pass as `allowRemoval` when
 the removal is intended; a dry run reports both. A network deleted with
 `edit_plc_object_network` `operation=delete` is the requested removal and needs no
@@ -248,6 +250,71 @@ Status by language:
 | SFC | Attribute values of the stored chart only (step names, transition conditions); no structural change |
 
 A write changes the IDE's project. Run `save_project` to put it on disk.
+
+### Semantic network edits: `edit_plc_network_elements`
+
+`edit_plc_network_elements` changes an FBD/LD body by meaning, not by XML. It takes a list
+of operations (at most 50), applies them in order to the body as read, and writes the
+result through the same pipeline as `write_plc_object_implementation`: `expectedBodyHash`
+and per-network `expectedNetworkHash` preconditions, the format rules, the repairs, the
+removal guard, a backup, the read-back and the file check. `dryRun=true` returns `Notes`,
+`Diff`, `Counts`, `Repairs` and `Removals` and writes nothing. `Notes` names every change
+and the Ids of new elements.
+
+Elements are named by Id. `read_plc_object_code` with `listElements=true` returns
+`Elements`: each assignment, coil, jump, return, box, instance, input operand and stored
+output with its network, `NetworkId`, `Id`, kind, name and place (for example "input 2
+(IN) of box 9L"). Networks are named by `networkId` from `Body.Networks` (or by
+`network`, the 1-based index, as a hint).
+
+| Operation | Arguments | What it does |
+|---|---|---|
+| `rename_operand` | `elementId` + `newName`, or `oldName` + `newName` (optional `networkId`) | Renames one operand, or every operand in the body or network that names the variable. Paths follow (`old.x`, `old[i]`). Jump labels are not touched. |
+| `set_operand_text` | `elementId` + `text` | Sets an operand to a variable, path or literal. |
+| `set_pin_modifier` | `elementId` (box) + `pin` or `pinName` + `modifier` | `none`, `negated`, `rising` or `falling`, stored as XAE stores it (see below). |
+| `set_coil_kind` | `elementId` (coil or stored output) + `kind` | `assign`, `negated`, `set` or `reset`. Jump and return coils are refused. |
+| `set_network_title`, `set_network_comment` | `networkId` + `text` | A title has one line. |
+| `set_network_label` | `networkId` + `text` (+ `updateJumps`) | See labels below. |
+| `set_network_commented_out` | `networkId` + `commentedOut` | |
+| `move_network` | `networkId` + `position` | Not a removal. |
+| `duplicate_network` | `networkId` (+ `position`) | New Ids, new rung-condition `VarId`s, `BranchCounter` raised, the copy's label gets a suffix (`_2`). |
+| `delete_network` | `networkId` | Refused while a jump in another network goes to its label. |
+| `add_operator_input` | `elementId` (AND, OR, XOR, ADD, MUL, MAX, MIN, MUX) + `text` (+ `pin`) | Adds an input; an `InputFlags` list gets a 0 entry, so it stays as long as the inputs. |
+| `append_coil` | `networkId` or `elementId` (assignment) + `text` (+ `kind`) | Adds a parallel coil to the assignment. |
+| `add_fb_call` | `boxType` + `instance` + `inputs` + `outputs` (+ `position`, `title`) | A new network with the call. See below. |
+| `change_fb_type` | `elementId` (function block box) + `boxType` (+ `inputs`, `outputs`) | Rebuilds the box with the new type. See below. |
+
+The rules behind the operations:
+
+- **Pin modifiers.** XAE stores a negation or edge of a box input on the item that feeds
+  the pin: the operand's `Flags` for a variable, the feeding box's node `Flags` for a box.
+  The `InputFlags` entries stay 0. `set_pin_modifier` writes that encoding and clears the
+  modifier in the pin's `InputFlags` entry, so a pin never has both. Only an input fed by
+  a rung condition or a parallel branch uses the `InputFlags` entry.
+- **Operand types.** `Operand.Type` is a cache that XAE never refills. When it is empty it
+  stays empty. When it is filled, the new type comes from the declarations: the object,
+  the POU that owns it, the global variable lists, and the DUTs and function blocks of the
+  project (with `EXTENDS`), or from the `type` argument. If the type is not known, the
+  operation is refused instead of leaving the cache wrong.
+- **Labels.** A label must be an identifier and unique. A label that a jump uses is
+  renamed only with `updateJumps=true`, which renames the jumps too. It cannot be cleared
+  while a jump uses it. `delete_network` is refused for the same reason.
+- **Function block calls.** `add_fb_call` builds the network as XAE stores an FB call: the
+  box with `Instance.Type`, `InputParam` and `OutputParam` from the block's declaration,
+  one input operand per pin, and empty operands for unused outputs. The instance must be
+  declared with that type. Pins come from the block's declaration in the project
+  (inherited pins included) or from a built-in table of the standard blocks (TON, TOF, TP,
+  R_TRIG, F_TRIG, RS, SR, CTU, CTD, CTUD). A library block needs `inputPins` and
+  `outputPins` from the caller (`name:TYPE`); such a call is listed in `Unchecked`. A block
+  with `VAR_IN_OUT` pins is refused.
+- **Box type.** A changed `BoxType` on a function or function block call is accepted only
+  from `change_fb_type`. It rebuilds `Instance.Type` and the pin lists, keeps connected
+  inputs by pin name, reports the pins that are lost, and gives the box a new Id. A
+  whole-body or network write that changes the type of an existing call box is refused
+  (rule `box-type`). Operators (AND to OR) are not affected.
+
+For an instance that is not declared yet, use `edit_plc_object` with the new declaration
+and `elementOperations`: the declaration is written first, and the operations see it.
 
 ### PLCopen import and export, native import
 
@@ -412,8 +479,8 @@ waits for `save_project` (which is still needed for the project and solution fil
 ### Write protocol: hashes, dry runs, backups and restore
 
 The IDE tools that change PLC code (`write_plc_object_declaration`,
-`write_plc_object_implementation`, `edit_plc_object_network`, `edit_plc_object`,
-`delete_plc_object`) follow one protocol.
+`write_plc_object_implementation`, `edit_plc_object_network`, `edit_plc_network_elements`,
+`edit_plc_object`, `delete_plc_object`) follow one protocol.
 
 - **Hashes.** `read_plc_object_code` returns `DeclarationHash` and `ImplementationHash`.
   For a graphical body the hash is `BodyHash` (SHA-256 of the canonical form). For text it
@@ -458,7 +525,7 @@ The IDE tools that change PLC code (`write_plc_object_declaration`,
 `edit_plc_object` changes the declaration and the implementation of one object as one
 transaction. It takes a new declaration, a new implementation (a whole body) or
 `networkOperations` (FBD/LD; the operations of `edit_plc_object_network`, applied in
-order), and `expectedDeclarationHash` / `expectedImplementationHash` from the read.
+order) or `elementOperations` (FBD/LD; the operations of `edit_plc_network_elements`), and `expectedDeclarationHash` / `expectedImplementationHash` from the read.
 
 1. Both parts are checked before either is written: hashes, format, rules and removals.
    A refusal writes nothing. `dryRun=true` stops here and returns both previews.

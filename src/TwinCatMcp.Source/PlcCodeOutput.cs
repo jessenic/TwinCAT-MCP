@@ -9,8 +9,9 @@ namespace TwinCatMcp.Source;
 /// <param name="OutputDirectory">Directory for <paramref name="ToFile"/>; null for the temp folder.</param>
 /// <param name="IncludeView">Return the rendered view of a graphical body.</param>
 /// <param name="InlineLargeBody">Return whole-body graphical XML inline even above <see cref="PlcCodeOutput.InlineLimit"/>.</param>
+/// <param name="ListElements">Also list the elements of an FBD/LD body (of the selected network only, when one is selected) with their Ids.</param>
 public sealed record CodeReadOptions(bool IncludeGraphicalXml = false, bool Minify = false, string? Network = null, bool ListNetworks = false,
-    bool ToFile = false, string? OutputDirectory = null, bool IncludeView = true, bool InlineLargeBody = false);
+    bool ToFile = false, string? OutputDirectory = null, bool IncludeView = true, bool InlineLargeBody = false, bool ListElements = false);
 
 /// <summary>Code as a tool returns it after <see cref="CodeReadOptions"/> were applied.</summary>
 /// <param name="ImplementationLength">Characters of the implementation as returned or written to the file.</param>
@@ -20,7 +21,7 @@ public sealed record CodeReadOptions(bool IncludeGraphicalXml = false, bool Mini
 /// <param name="Notice">Why the XML was not returned inline, and how to get it.</param>
 public sealed record ShapedCode(string? Declaration, string? Implementation, string? ImplementationView, IReadOnlyList<NwlNetworkInfo>? Networks,
     int? Network, CodeFileInfo? ImplementationFile, CodeFileInfo? DeclarationFile, int? ImplementationLength, int? NotRenderedCount = null,
-    GraphicalBodyInfo? Body = null, string? Notice = null);
+    GraphicalBodyInfo? Body = null, string? Notice = null, IReadOnlyList<NwlElementInfo>? Elements = null);
 
 /// <summary>
 /// Applies the read options shared by the IDE-based and the file-based read tools: graphical XML only on request,
@@ -76,6 +77,7 @@ public static class PlcCodeOutput
         }
 
         var networks = options.ListNetworks && NwlNetworks.IsNwl(implementation) ? NwlNetworks.List(implementation!) : null;
+        var elements = options.ListElements && NwlNetworks.IsNwl(implementation) ? NwlEditor.ListElements(implementation!, options.Network) : null;
         if (!returnBody)
             text = null;
 
@@ -93,6 +95,6 @@ public static class PlcCodeOutput
             options.ToFile ? null : declaration,
             options.ToFile ? null : text,
             options.IncludeView ? rendered?.Text : null,
-            networks, network, implementationFile, declarationFile, text?.Length, rendered?.NotRenderedCount, body, notice);
+            networks, network, implementationFile, declarationFile, text?.Length, rendered?.NotRenderedCount, body, notice, elements);
     }
 }
