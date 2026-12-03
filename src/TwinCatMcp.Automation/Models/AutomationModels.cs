@@ -123,10 +123,11 @@ public sealed record PlcCodeWriteResult(bool Applied, bool Succeeded, string Tre
 /// <param name="Parts">The object and its children (actions, methods, properties, accessors, transitions) that the delete removes.</param>
 /// <param name="BackupPath">The backup folder: every part's declaration and implementation from the IDE, the native file, a PLCopen export and manifest.json.</param>
 /// <param name="Conflict">The object is not the version the caller read: nothing was deleted.</param>
+/// <param name="Restorable">Whether restore_plc_object_backup can recreate the object from the backup (false for a folder or a member).</param>
 public sealed record PlcDeleteResult(bool Applied, bool Succeeded, string TreePath, string SafetyReason, string? Error, string? Detail,
     IReadOnlyList<string>? Parts = null, string? BackupPath = null, bool Conflict = false, string? CurrentHash = null,
     string? DeclarationHash = null, string? ImplementationHash = null, IReadOnlyList<string>? Warnings = null,
-    bool Blocked = false, string? BlockingDialog = null);
+    bool Blocked = false, string? BlockingDialog = null, bool? Restorable = null);
 
 /// <summary>One part of a restore.</summary>
 /// <param name="Aspect">"declaration", "implementation" or "object".</param>
@@ -157,7 +158,7 @@ public sealed record PlcEditVerification(string Mode, bool Ran, bool? Passed, bo
 /// <param name="ImplementationHash">The implementation's hash read back at the end.</param>
 /// <param name="BackupPath">One backup of the object and all its parts, taken before the first write.</param>
 /// <param name="RolledBack">A rollback ran.</param>
-/// <param name="Rollback">Per part: "Restored", "NotRestored" or "Unknown".</param>
+/// <param name="Rollback">Per part: "Restored", "NotWritten" (the edit did not write it; left as it is), "NotRestored" or "Unknown".</param>
 /// <param name="ObjectBlocked">A part could not be restored: further writes to the object are refused in this session until restore_plc_object_backup or a fresh read_plc_object_code.</param>
 /// <param name="Persistence">What reached the disk, and what a rollback could not undo.</param>
 /// <param name="Save">save=true: the result of saving the project.</param>

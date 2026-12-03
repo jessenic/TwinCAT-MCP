@@ -171,6 +171,24 @@ public sealed class NwlEditorTests
     }
 
     [Fact]
+    public void Set_pin_modifier_in_LD_refuses_an_edge_on_a_box_fed_pin()
+    {
+        // The box-node encoding was measured in FBD only; the LD export drops an edge on a box node.
+        var body = Complete(Nwl(Network(Assign("bOut", Box("AND", Box("OR", Operand("bA") + Operand("bB"), callType: "Or", id: "5L") + Operand("bC"), inputFlags: [0, 0], id: "6L")))))
+            .Replace("\"Fbd\"", "\"Ld\"");
+        var andId = NwlEditor.ListElements(body).Single(e => e.Kind == "box" && e.Name == "AND").Id;
+        var error = Assert.Throws<ArgumentException>(() => Apply(body, Op("set_pin_modifier") with { ElementId = andId, Pin = 1, Modifier = "rising" }));
+        Assert.Contains("LD", error.Message);
+
+        var negated = Apply(body, Op("set_pin_modifier") with { ElementId = andId, Pin = 1, Modifier = "negated" });
+        Assert.Contains(negated.Notes, n => n.Contains("FBD only"));
+
+        // A pin fed by a variable keeps the operand encoding in LD.
+        var operand = Apply(body, Op("set_pin_modifier") with { ElementId = andId, Pin = 2, Modifier = "rising" });
+        Assert.Contains("R_EDGE(bC)", View(operand.Body));
+    }
+
+    [Fact]
     public void Set_pin_modifier_by_pin_name_and_never_both_encodings_on_every_pin()
     {
         var result = Apply(Fbd, Op("set_pin_modifier") with { ElementId = "9L", PinName = "IN", Modifier = "negated" });
@@ -285,6 +303,25 @@ public sealed class NwlEditorTests
     }
 
     [Fact]
+    public void Move_network_refuses_to_turn_a_forward_jump_into_a_backward_jump()
+    {
+        // FBD: n1 jumps to lblSkip in n3. Moving n3 in front of n1, or n1 behind n3, makes the jump go back.
+        var info = GraphicalBodyInfo.Of(Fbd)!;
+        var label = Assert.Throws<ArgumentException>(() => Apply(Fbd, Op("move_network") with { NetworkId = info.Networks![2].Id, Position = 1 }));
+        Assert.Contains("backward", label.Message);
+        Assert.Contains("lblSkip", label.Message);
+        var jump = Assert.Throws<ArgumentException>(() => Apply(Ld, Op("move_network") with { NetworkId = GraphicalBodyInfo.Of(Ld)!.Networks![0].Id, Position = 4 }));
+        Assert.Contains("backward", jump.Message);
+
+        // A copy of the jump network behind the label would jump back too.
+        Assert.Throws<ArgumentException>(() => Apply(Ld, Op("duplicate_network") with { Network = "1", Position = 5 }));
+
+        // The label moving later keeps the jump forward.
+        var forward = Apply(Ld, Op("move_network") with { NetworkId = GraphicalBodyInfo.Of(Ld)!.Networks![2].Id, Position = 4 });
+        Accepted(Ld, forward);
+    }
+
+    [Fact]
     public void Duplicate_network_gives_fresh_ids_and_a_unique_label()
     {
         var info = GraphicalBodyInfo.Of(Fbd)!;
@@ -345,6 +382,18 @@ public sealed class NwlEditorTests
         Assert.Contains("bOut1 := (TRUE AND bB AND NOT bC);", View(first.Body));
         Accepted(Ld, first);
         Assert.Throws<ArgumentException>(() => Apply(Fbd, Op("add_operator_input") with { ElementId = "9L", Text = "bX" }));
+    }
+
+    [Fact]
+    public void Add_operator_input_never_takes_the_place_of_the_MUX_selector()
+    {
+        var body = Complete(Nwl(Network(Assign("nOut", Box("MUX", Operand("nK") + Operand("n0") + Operand("n1"), callType: "Mux", id: "6L")))));
+        var muxId = NwlEditor.ListElements(body).Single(e => e.Kind == "box" && e.Name == "MUX").Id;
+        var error = Assert.Throws<ArgumentException>(() => Apply(body, Op("add_operator_input") with { ElementId = muxId, Text = "n9", Pin = 1, Type = "INT" }));
+        Assert.Contains("selector", error.Message);
+
+        var added = Apply(body, Op("add_operator_input") with { ElementId = muxId, Text = "n9", Type = "INT" });
+        Assert.Contains("MUX(nK, n0, n1, n9)", View(added.Body));
     }
 
     private const string ProgramDeclaration = "PROGRAM P\nVAR\n  fbT2 : TON; // timer\n  fbC : FB_Count;\n  fbL : FB_Lib;\n  bQ : BOOL;\n  tEt : TIME;\nEND_VAR";
@@ -421,6 +470,43 @@ public sealed class NwlEditorTests
         var refusal = GraphicalWriteGuard.Check(added.Body, raw).Refusal;
         Assert.NotNull(refusal);
         Assert.Contains("change_fb_type", refusal);
+    }
+
+    [Fact]
+    public void Change_fb_type_keeps_the_modifiers_of_kept_inputs_and_outputs()
+    {
+        var symbols = Declared(ProgramDeclaration.Replace("fbC : FB_Count", "fbC : FB_Count2"), Declarations);
+        var added = Apply(Fbd, Declared(ProgramDeclaration, Declarations),
+            Op("add_fb_call") with { BoxType = "FB_Count", Instance = "fbC", Inputs = new() { ["bUp"] = "bA", ["nMax"] = "5" }, Outputs = new() { ["nCount"] = "nC" } });
+        var elements = NwlEditor.ListElements(added.Body);
+        var boxId = elements.Single(e => e.Kind == "box" && e.Name == "FB_Count fbC").Id;
+        var outputId = elements.Single(e => e.Name == "nC").Id;
+        var modified = Apply(added.Body,
+            Op("set_pin_modifier") with { ElementId = boxId, PinName = "bUp", Modifier = "rising" },
+            Op("set_coil_kind") with { ElementId = outputId, Kind = "negated" });
+        Assert.Contains("NOT (fbC.nCount)", View(modified.Body));
+
+        var changed = Apply(modified.Body, symbols, Op("change_fb_type") with { ElementId = boxId, BoxType = "FB_Count2" });
+        var view = View(changed.Body);
+        Assert.Contains("NOT (fbC.nCount)", view);
+        Assert.Contains("R_EDGE(bA)", view);
+        var check = Accepted(modified.Body, changed);
+        Assert.Equal(0, check.RemovalCount);
+
+        // A modifier in the box's InputFlags entry stays too, with one entry per input of the new type.
+        var root = GraphicalXml.Parse(added.Body);
+        var box = root.Descendants("o").Single(o => Value(o, "BoxType") == "\"FB_Count\"");
+        var nullFlags = box.Elements().Single(e => (string?)e.Attribute("n") == "InputFlags");
+        nullFlags.ReplaceWith(new XElement("l2", new XAttribute("n", "InputFlags"), new XAttribute("cet", "Flags"),
+            new XElement("o", new XElement("v", new XAttribute("n", "Flags"), "1"), new XElement("v", new XAttribute("n", "Fixed"), "false"), new XElement("v", new XAttribute("n", "Extensible"), "false")),
+            new XElement("o", new XElement("v", new XAttribute("n", "Flags"), "0"), new XElement("v", new XAttribute("n", "Fixed"), "false"), new XElement("v", new XAttribute("n", "Extensible"), "false"))));
+        var flagged = GraphicalXml.Serialize(root);
+        Assert.Contains("NOT (bA)", View(flagged));
+        var rebuilt = Apply(flagged, symbols, Op("change_fb_type") with { ElementId = boxId, BoxType = "FB_Count2" });
+        Assert.Contains("NOT (bA)", View(rebuilt.Body));
+        var newBox = GraphicalXml.Parse(rebuilt.Body).Descendants("o").Single(o => Value(o, "BoxType") == "\"FB_Count2\"");
+        Assert.Equal(3, newBox.Elements("l2").Single(l => (string?)l.Attribute("n") == "InputFlags").Elements().Count());
+        Assert.Equal(0, Accepted(flagged, rebuilt).RemovalCount);
     }
 
     // ---- several operations and the write checks ----

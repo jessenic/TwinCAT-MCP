@@ -388,6 +388,17 @@ public sealed record PlcImportCheck(bool Succeeded, IReadOnlyList<PlcImportObjec
         return parts.Count == 0 ? "no text" : string.Join(", ", parts);
     }
 
+    /// <summary>
+    /// Whether the texts of a tree entry changed: the declaration hash, the body's semantic fingerprint, or the exact
+    /// body hash. The fingerprint leaves out the CFC layout (Bounds, PageArea, routing) and renumbers Ids, so a body
+    /// that only moved or got other Ids is caught by the exact hash. Both hashes come from the same read path.
+    /// </summary>
+    public static bool TextChanged(PlcTreeEntry before, PlcTreeEntry after)
+        => before.Fingerprint != after.Fingerprint
+           || !string.Equals(before.DeclarationHash, after.DeclarationHash, StringComparison.OrdinalIgnoreCase)
+           || before.ImplementationHash is not null && after.ImplementationHash is not null &&
+              !string.Equals(before.ImplementationHash, after.ImplementationHash, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Parts of an existing object whose text or GUID changed, or that appeared or went.</summary>
     private static List<string> Changed(PlcTreeSnapshot before, PlcTreeSnapshot after, string path)
     {
@@ -399,6 +410,8 @@ public sealed record PlcImportCheck(bool Succeeded, IReadOnlyList<PlcImportObjec
                 result.Add($"{e.RelativePath} removed");
             else if (e.Fingerprint != now.Fingerprint || !string.Equals(e.DeclarationHash, now.DeclarationHash, StringComparison.OrdinalIgnoreCase))
                 result.Add($"{e.RelativePath} changed");
+            else if (TextChanged(e, now))
+                result.Add($"{e.RelativePath} changed in layout or element Ids only");
             else if (e.Guid is not null && now.Guid is not null && !PlcTreeChanges.SameGuid(e.Guid, now.Guid))
                 result.Add($"{e.RelativePath} has a new GUID");
         }

@@ -26,11 +26,28 @@ public static class PlcWriteLock
     /// A mutex left by a process that ended is taken (its write may be incomplete; <paramref name="abandoned"/> says so).
     /// </summary>
     public static IDisposable? TryAcquire(string solutionPath, TimeSpan timeout, out bool abandoned)
+        => TryAcquire(solutionPath, timeout, out abandoned, out _);
+
+    /// <summary>Opens the named mutex; replaced in tests to simulate a mutex this process may not open.</summary>
+    internal static Func<string, Mutex> OpenMutex { get; set; } = name => new Mutex(initiallyOwned: false, name);
+
+    /// <summary>
+    /// Takes the solution's mutex, as above. Null with <paramref name="refusal"/> set when the mutex exists but this
+    /// process may not open it: another server created it with other rights (for example one run as administrator).
+    /// The lock is never taken under another name then, because the two servers would not exclude each other.
+    /// </summary>
+    public static IDisposable? TryAcquire(string solutionPath, TimeSpan timeout, out bool abandoned, out string? refusal)
     {
         abandoned = false;
+        refusal = null;
         Mutex mutex;
-        try { mutex = new Mutex(initiallyOwned: false, MutexName(solutionPath, global: true)); }
-        catch (UnauthorizedAccessException) { mutex = new Mutex(initiallyOwned: false, MutexName(solutionPath, global: false)); }
+        try { mutex = OpenMutex(MutexName(solutionPath, global: true)); }
+        catch (UnauthorizedAccessException)
+        {
+            refusal = "Another TwinCAT MCP server process with other rights (for example one run as administrator) holds the write lock of this solution, " +
+                      "and this process may not open it. Run the servers with the same rights, or close the other one. Nothing was written.";
+            return null;
+        }
 
         try
         {

@@ -18,9 +18,11 @@ public sealed record PlcBackupPartText(string TreePath, string? Kind, string? Gu
 /// <param name="Parts">The object first, then its children.</param>
 /// <param name="NativeFile">The object's .TcPOU/.TcGVL/... file on disk, copied as it is.</param>
 /// <param name="FileOwner">The object owns its native file (a POU, GVL, DUT), so the file holds the whole object.</param>
+/// <param name="ChildNativeFiles">For a folder: the native files of the objects in it, copied so they can be imported by hand.</param>
 public sealed record PlcBackupRequest(string Operation, string TreePath, string? ParentTreePath, string? Project, string? Kind, string? Language, string? Guid,
     bool HadUnsavedChanges, IReadOnlyList<string>? UnsavedDocuments, IReadOnlyList<PlcBackupPartText> Parts,
-    string? Aspect = null, string? Sha256Before = null, string? NativeFile = null, bool FileOwner = false, IReadOnlyList<string>? Notes = null);
+    string? Aspect = null, string? Sha256Before = null, string? NativeFile = null, bool FileOwner = false, IReadOnlyList<string>? Notes = null,
+    IReadOnlyList<string>? ChildNativeFiles = null);
 
 /// <summary>A file in a backup folder.</summary>
 /// <param name="File">Path relative to the backup folder.</param>
@@ -39,10 +41,13 @@ public sealed record PlcBackupPart(string TreePath, string RelativePath, string?
 /// <param name="Sha256Before">For a write: hash of the written aspect before the write.</param>
 /// <param name="Sha256After">For a write: hash read back after the write; null until the write finished.</param>
 /// <param name="Outcome">What happened after the backup: "verified", "mismatch", "unknown", "deleted" ...</param>
+/// <param name="ChildNativeFiles">For a folder: copies of the native files of the objects in it.</param>
+/// <param name="KeepReason">Why pruning must leave the folder alone (the project uses a file in it); null when it may be pruned.</param>
 public sealed record PlcBackupManifest(string Format, string Time, string Operation, string TreePath, string? ParentTreePath, string? Project,
     string? Kind, string? Language, string? Guid, bool HadUnsavedChanges, IReadOnlyList<string>? UnsavedDocuments,
     IReadOnlyList<string> Children, IReadOnlyList<PlcBackupPart> Parts, string? Aspect, string? Sha256Before, string? Sha256After, string? Outcome,
-    PlcBackupFile? NativeFile, bool FileOwner, PlcBackupFile? PlcOpenExport, IReadOnlyList<string>? Notes, string Restore);
+    PlcBackupFile? NativeFile, bool FileOwner, PlcBackupFile? PlcOpenExport, IReadOnlyList<string>? Notes, string Restore,
+    IReadOnlyList<PlcBackupFile>? ChildNativeFiles = null, string? KeepReason = null);
 
 /// <summary>A backup read back from its folder, with the texts of its parts.</summary>
 public sealed record PlcBackup(string Folder, PlcBackupManifest Manifest, IReadOnlyDictionary<string, (string? Declaration, string? Implementation)> Texts)
@@ -128,12 +133,27 @@ public sealed class PlcBackupStore
             native = new PlcBackupFile(relative, new FileInfo(target).Length, FileHash(target), Path.GetFullPath(source));
         }
 
+        // The native files of the objects in a folder, each under its own index so equal file names do not collide.
+        var children = new List<PlcBackupFile>();
+        var childIndex = 0;
+        foreach (var childFile in (request.ChildNativeFiles ?? []).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!File.Exists(childFile))
+                continue;
+            var relative = Path.Combine("native-children", $"{childIndex++:000}", Path.GetFileName(childFile));
+            var target = Path.Combine(folder, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            CopyShared(childFile, target);
+            children.Add(new PlcBackupFile(relative, new FileInfo(target).Length, FileHash(target), childFile));
+        }
+
         var manifest = new PlcBackupManifest(FormatName, time.ToString("o", CultureInfo.InvariantCulture), request.Operation, request.TreePath,
             request.ParentTreePath, request.Project, request.Kind, request.Language, request.Guid, request.HadUnsavedChanges,
             request.UnsavedDocuments is { Count: > 0 } u ? u : null,
             parts.Skip(1).Select(p => p.TreePath).ToList(), parts, request.Aspect, request.Sha256Before, Sha256After: null, Outcome: null,
             native, request.FileOwner, PlcOpenExport: null, request.Notes is { Count: > 0 } n ? n : null,
-            Restore: "restore_plc_object_backup with this folder (dry run first). By hand: the parts folder holds each declaration and implementation as the IDE held it.");
+            Restore: "restore_plc_object_backup with this folder (dry run first). By hand: the parts folder holds each declaration and implementation as the IDE held it.",
+            ChildNativeFiles: children.Count > 0 ? children : null);
         WriteManifest(folder, manifest);
         return folder;
     }
@@ -154,6 +174,16 @@ public sealed class PlcBackupStore
             return;
         var manifest = ReadManifest(folder);
         WriteManifest(folder, manifest with { Notes = [.. manifest.Notes ?? [], .. list] });
+    }
+
+    /// <summary>
+    /// Marks a backup that pruning must never remove, for example because XAE keeps a restored object's file in it.
+    /// The note says how to release it: delete the folder by hand once the file is no longer used.
+    /// </summary>
+    public void Keep(string folder, string reason)
+    {
+        var manifest = ReadManifest(folder);
+        WriteManifest(folder, manifest with { KeepReason = reason });
     }
 
     /// <summary>Records what happened after the backup was taken. Never throws: the operation is done by then.</summary>
@@ -205,8 +235,16 @@ public sealed class PlcBackupStore
     }
 
     /// <summary>
-    /// Removes backups older than <see cref="MaxAgeDays"/> and, beyond <see cref="MaxCount"/>, the oldest ones.
-    /// <paramref name="keep"/> is never removed. Returns the folders removed. Never throws.
+    /// Operations whose backup is the only copy of an object that is gone from the project (a delete, the object an
+    /// import replaced). They are counted apart from the write backups, so a long run of writes never pushes them out.
+    /// </summary>
+    public static bool HoldsRemovedObject(string operation) => operation is "delete" or "import-replace";
+
+    /// <summary>
+    /// Removes backups older than <see cref="MaxAgeDays"/> and, beyond <see cref="MaxCount"/>, the oldest ones. The
+    /// count applies to write backups and to backups of removed objects (<see cref="HoldsRemovedObject"/>) apart.
+    /// <paramref name="keep"/> and folders marked with <see cref="Keep"/> are never removed. Returns the folders
+    /// removed. Never throws.
     /// </summary>
     public IReadOnlyList<string> Prune(DateTime? now = null, string? keep = null)
     {
@@ -214,14 +252,14 @@ public sealed class PlcBackupStore
         if (!Directory.Exists(Root))
             return removed;
         var time = now ?? DateTime.Now;
-        List<(string Folder, DateTime Time)> backups;
+        List<(string Folder, DateTime Time, bool Removal)> backups;
         try
         {
             backups = Directory.GetDirectories(Root)
-                .Select(folder => (Folder: folder, Time: BackupTime(folder)))
-                .Where(b => b.Time is not null)
-                .Select(b => (b.Folder, b.Time!.Value))
-                .OrderByDescending(b => b.Item2)
+                .Select(folder => (Folder: folder, Info: BackupInfo(folder)))
+                .Where(b => b.Info is { KeepReason: null })
+                .Select(b => (b.Folder, b.Info!.Value.Time, HoldsRemovedObject(b.Info.Value.Operation)))
+                .OrderByDescending(b => b.Time)
                 .ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -229,13 +267,14 @@ public sealed class PlcBackupStore
             return removed;
         }
 
-        for (var i = 0; i < backups.Count; i++)
+        int writes = 0, removals = 0;
+        foreach (var (folder, created, removal) in backups)
         {
-            var (folder, created) = backups[i];
+            var rank = removal ? removals++ : writes++;
             if (keep is not null && string.Equals(Path.GetFullPath(folder), Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase))
                 continue;
             var tooOld = MaxAgeDays > 0 && time - created > TimeSpan.FromDays(MaxAgeDays);
-            var tooMany = MaxCount > 0 && i >= MaxCount;
+            var tooMany = MaxCount > 0 && rank >= MaxCount;
             if (!tooOld && !tooMany)
                 continue;
             try
@@ -251,13 +290,15 @@ public sealed class PlcBackupStore
         return removed;
     }
 
-    /// <summary>The time in a folder's manifest, or null when it is not a backup of this store.</summary>
-    private static DateTime? BackupTime(string folder)
+    /// <summary>The time, operation and keep reason in a folder's manifest, or null when it is not a backup of this store.</summary>
+    private static (DateTime Time, string Operation, string? KeepReason)? BackupInfo(string folder)
     {
         try
         {
             var manifest = ReadManifest(folder);
-            return DateTime.TryParse(manifest.Time, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time) ? time : null;
+            return DateTime.TryParse(manifest.Time, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
+                ? (time, manifest.Operation, manifest.KeepReason)
+                : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
@@ -372,9 +413,7 @@ public static class PlcRestorePlanner
         {
             if (manifest.NativeFile is null || !manifest.FileOwner || manifest.ParentTreePath is null)
                 return new PlcRestorePlan("refused",
-                    $"'{root.TreePath}' no longer exists, and " + (manifest.FileOwner
-                        ? "the backup has no native file to import it from."
-                        : "it is a member of another object (an action, method, property or transition). No route that gives back the same member has been proven, so it is not recreated. ") +
+                    $"'{root.TreePath}' no longer exists, and " + RefusalReason(manifest) +
                     "The parts folder of the backup holds its texts; recreate it by hand if it is needed.",
                     manifest.Parts.Select(p => new PlcRestoreStep(p.TreePath, "object", "Refused", "the object is gone")).ToList());
             if (!nativeImportProven)
@@ -402,6 +441,23 @@ public static class PlcRestorePlanner
                 planned.Add(Compare(part.TreePath, "implementation", part.ImplementationHash, state.ImplementationHash, part.Language, state.ImplementationLanguage));
         }
         return new PlcRestorePlan("bodies", null, planned);
+    }
+
+    /// <summary>
+    /// Whether a deleted object with this backup could be recreated: only an object that owns its native file, under
+    /// a known parent, by the proven native import. A folder or a member (action, method, property, transition) cannot.
+    /// </summary>
+    public static bool CanRecreate(bool hasNativeFile, bool fileOwner, bool hasParent, bool nativeImportProven)
+        => hasNativeFile && fileOwner && hasParent && nativeImportProven;
+
+    private static string RefusalReason(PlcBackupManifest manifest)
+    {
+        if (manifest.Kind == "Folder")
+            return "it is a folder. A folder has no native file, and no route that brings a folder back with the objects in it has been proven. " +
+                   (manifest.ChildNativeFiles is { Count: > 0 } files ? $"The backup holds the native files of {files.Count} object(s) in it (native-children); import them by hand. " : "");
+        if (manifest.FileOwner)
+            return "the backup has no native file to import it from. ";
+        return "it is a member of another object (an action, method, property or transition). No route that gives back the same member has been proven, so it is not recreated. ";
     }
 
     private static IEnumerable<string> AspectsOf(PlcBackupPart part)

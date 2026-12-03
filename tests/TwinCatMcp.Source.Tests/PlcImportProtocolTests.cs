@@ -277,6 +277,20 @@ public sealed class PlcImportProtocolTests : IDisposable
         Assert.Equal(4024, PlcOpenConflictModes.ParseBuild("3.1.4024.78"));
     }
 
+    [Fact]
+    public void A_CFC_body_that_only_moved_counts_as_changed()
+    {
+        // The semantic fingerprint leaves out the layout, which is user data in CFC; the exact hash does not.
+        var body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Graphical", "3.1.4026.27", "cfc-elements.xml"));
+        var moved = body.Replace("\"0, 440, 200, 40\"", "\"300, 900, 200, 40\"");
+        Assert.NotEqual(body, moved);
+        Assert.Equal(PlcBodyFingerprint.Of(body), PlcBodyFingerprint.Of(moved));
+
+        PlcTreeEntry Entry(string text) => new($"{Project}^POUs^P", "POUs^P", "P", "Program", null, "CFC", "d", PlcCodeComparison.Fingerprint(text), PlcBodyFingerprint.Of(text));
+        Assert.False(PlcImportCheck.TextChanged(Entry(body), Entry(body)));
+        Assert.True(PlcImportCheck.TextChanged(Entry(body), Entry(moved)));
+    }
+
     // ---- post-check ----
 
     private PlcImportPlan PlanFor(string mode, PlcTreeSnapshot before, bool allowChildRemoval = false)

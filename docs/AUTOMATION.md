@@ -276,10 +276,10 @@ output with its network, `NetworkId`, `Id`, kind, name and place (for example "i
 | `set_network_title`, `set_network_comment` | `networkId` + `text` | A title has one line. |
 | `set_network_label` | `networkId` + `text` (+ `updateJumps`) | See labels below. |
 | `set_network_commented_out` | `networkId` + `commentedOut` | |
-| `move_network` | `networkId` + `position` | Not a removal. |
-| `duplicate_network` | `networkId` (+ `position`) | New Ids, new rung-condition `VarId`s, `BranchCounter` raised, the copy's label gets a suffix (`_2`). |
+| `move_network` | `networkId` + `position` | Not a removal. Refused when it turns a forward jump into a backward jump. |
+| `duplicate_network` | `networkId` (+ `position`) | New Ids, new rung-condition `VarId`s, `BranchCounter` raised, the copy's label gets a suffix (`_2`). Refused when the copy would jump back. |
 | `delete_network` | `networkId` | Refused while a jump in another network goes to its label. |
-| `add_operator_input` | `elementId` (AND, OR, XOR, ADD, MUL, MAX, MIN, MUX) + `text` (+ `pin`) | Adds an input; an `InputFlags` list gets a 0 entry, so it stays as long as the inputs. |
+| `add_operator_input` | `elementId` (AND, OR, XOR, ADD, MUL, MAX, MIN, MUX) + `text` (+ `pin`) | Adds an input; an `InputFlags` list gets a 0 entry, so it stays as long as the inputs. Pin 1 of MUX is the selector and is refused. |
 | `append_coil` | `networkId` or `elementId` (assignment) + `text` (+ `kind`) | Adds a parallel coil to the assignment. |
 | `add_fb_call` | `boxType` + `instance` + `inputs` + `outputs` (+ `position`, `title`) | A new network with the call. See below. |
 | `change_fb_type` | `elementId` (function block box) + `boxType` (+ `inputs`, `outputs`) | Rebuilds the box with the new type. See below. |
@@ -290,7 +290,9 @@ The rules behind the operations:
   the pin: the operand's `Flags` for a variable, the feeding box's node `Flags` for a box.
   The `InputFlags` entries stay 0. `set_pin_modifier` writes that encoding and clears the
   modifier in the pin's `InputFlags` entry, so a pin never has both. Only an input fed by
-  a rung condition or a parallel branch uses the `InputFlags` entry.
+  a rung condition or a parallel branch uses the `InputFlags` entry. The box-node encoding
+  was measured in FBD only: in LD an edge on a box-fed pin is refused, and a negation there
+  gets a note.
 - **Operand types.** `Operand.Type` is a cache that XAE never refills. When it is empty it
   stays empty. When it is filled, the new type comes from the declarations: the object,
   the POU that owns it, the global variable lists, and the DUTs and function blocks of the
@@ -309,7 +311,8 @@ The rules behind the operations:
   with `VAR_IN_OUT` pins is refused.
 - **Box type.** A changed `BoxType` on a function or function block call is accepted only
   from `change_fb_type`. It rebuilds `Instance.Type` and the pin lists, keeps connected
-  inputs by pin name, reports the pins that are lost, and gives the box a new Id. A
+  inputs by pin name with their modifiers (an `InputFlags` entry, the `Flags` of a stored
+  output), reports the pins that are lost, and gives the box a new Id. A
   whole-body or network write that changes the type of an existing call box is refused
   (rule `box-type`). Operators (AND to OR) are not affected.
 
@@ -491,7 +494,9 @@ The IDE tools that change PLC code (`write_plc_object_declaration`,
   changed, the result has `Conflict=true`, `CurrentHash` and `CurrentView`, and nothing
   is written. Deletes take `expectedDeclarationHash` and `expectedImplementationHash`.
 - **One writer.** Writes, deletes and restores take a named mutex per solution path, so two
-  server processes cannot interleave on one solution.
+  server processes cannot interleave on one solution. When the mutex exists but this process
+  may not open it (another server runs with other rights, for example as administrator), the
+  write is refused. The lock is never taken under another name.
 - **Dry run.** A dry run returns `Changed`, `Sha256Before`, `Sha256After`, `Diff` (per
   network for FBD/LD, a whole-view diff for CFC/SFC, a text diff for ST), `Counts`
   (added, removed, changed), the validator report and `XmlChangedOutsideView`. It never
@@ -500,10 +505,16 @@ The IDE tools that change PLC code (`write_plc_object_declaration`,
   `%LOCALAPPDATA%\TwinCatMcp\plc-backup\<time>_<project>_<object>\`. It holds the
   declaration and implementation of the object and of every child, read from the IDE, and
   `manifest.json` (tree path, kind, language, GUID, children, hashes, operation, unsaved
-  changes). A delete also stores the native file and a PLCopen export. Results return
-  `BackupPath`; `PreviousText` is inline only up to 4000 characters. Old backups are
-  pruned by age (`PlcBackupMaxAgeDays`, default 30) and count (`PlcBackupMaxCount`,
-  default 300). `PlcBackupRoot` or `TWINCAT_MCP_PLC_BACKUP` moves the folder.
+  changes). A delete also stores the native file and a PLCopen export. A folder delete
+  stores the native files of the objects in it (`native-children`); items without text
+  (visualizations, text lists) are listed in the notes and in `Warnings`. A folder too
+  large for a complete backup is not deleted. Results return `BackupPath`;
+  `PreviousText` is inline only up to 4000 characters. Old backups are pruned by age
+  (`PlcBackupMaxAgeDays`, default 30) and count (`PlcBackupMaxCount`, default 300). The
+  count applies to write backups and to delete and import-replace backups apart, so many
+  writes never push out the only copy of a deleted object. A backup whose file the project
+  uses after a restore is marked `KeepReason` and never pruned.
+  `PlcBackupRoot` or `TWINCAT_MCP_PLC_BACKUP` moves the folder.
 - **Write.** A write is refused while the PLC is logged in. A modal dialog returns
   `Blocked` with the dialog title; the write is not retried. After a setter exception
   the server reads back and sets `Applied` or `MayHaveApplied` from the hash. Open editors
@@ -518,7 +529,8 @@ The IDE tools that change PLC code (`write_plc_object_declaration`,
   `Restored`, `NotRestored` or `Unknown`. It takes a backup of the current state first. A
   deleted object that owns its file (a POU, GVL or DUT) comes back by importing the
   native file; this was tested for a function block on 4026 (GUID and every hash kept).
-  A deleted member (action, method, property, transition) is not recreated.
+  A deleted member (action, method, property, transition) or folder is not recreated;
+  `delete_plc_object` says so in `Restorable` and in its text before and after the delete.
 
 ### One edit of declaration and body: `edit_plc_object`
 
@@ -542,8 +554,11 @@ order) or `elementOperations` (FBD/LD; the operations of `edit_plc_network_eleme
    CheckAllObjects and the build write their compiler lines to the Build pane (measured on
    4026, 64-bit shell).
 6. With `rollbackOnError=true` (the default), a failed write or a new error of the object
-   writes both parts back, the implementation first. `Rollback` gives each part as
-   `Restored`, `NotRestored` or `Unknown`.
+   writes back every part the edit wrote, the implementation first, but only while the part
+   still holds what the edit wrote. A part the edit did not write (`NotWritten`) or one changed
+   in XAE after the write is left as it is. Each write also expects the text the checks saw,
+   so a change made in XAE during the check is a conflict. `Rollback` gives each part as
+   `Restored`, `NotWritten`, `NotRestored` or `Unknown`.
 7. When a part is not restored, `ObjectBlocked=true`. Every later write or delete of the
    object in this session is refused until `restore_plc_object_backup` restores the
    backup, or `read_plc_object_code` reads the object again.

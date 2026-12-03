@@ -48,7 +48,12 @@ public sealed partial class XaeShellSession
         RefreshAttachedProject();
         if (_openProjectPath is not { } solution)
             return null; // nothing is open; the lookup that follows reports that
-        var held = PlcWriteLock.TryAcquire(solution, PlcWriteLock.DefaultTimeout, out var abandoned);
+        var held = PlcWriteLock.TryAcquire(solution, PlcWriteLock.DefaultTimeout, out var abandoned, out var denied);
+        if (held is null && denied is not null)
+        {
+            refusal = denied;
+            return null;
+        }
         if (held is null)
         {
             refusal = $"Another TwinCAT MCP server process is writing to '{Path.GetFileName(solution)}' and did not finish within {PlcWriteLock.DefaultTimeout.TotalSeconds:0} s. " +
@@ -137,27 +142,52 @@ public sealed partial class XaeShellSession
     }
 
     /// <summary>
+    /// What a backup collects below an object: the parts with text, the tree items without text (a visualization, a
+    /// text list ...), the native files of the objects that own one (for a folder), and whether the walk stopped at a limit.
+    /// </summary>
+    private sealed record CollectedParts(List<PartSnapshot> Parts, List<string> WithoutText, List<string> ObjectFiles, string? Truncated);
+
+    /// <summary>The most parts and the deepest level a backup walks; beyond them the backup is incomplete.</summary>
+    internal const int MaxBackupParts = 2000, MaxBackupDepth = 8;
+
+    /// <summary>
     /// The object and every part below it, as the IDE holds them: its actions, methods, properties, accessors and
     /// transitions (also inside folders of the POU), and for a folder the objects in it. The object comes first.
     /// </summary>
-    private List<PartSnapshot> CollectParts(object item, string treePath, PlcFileLocation? location)
+    private List<PartSnapshot> CollectParts(object item, string treePath, PlcFileLocation? location) => CollectAll(item, treePath, location).Parts;
+
+    private CollectedParts CollectAll(object item, string treePath, PlcFileLocation? location)
     {
-        const int MaxParts = 2000;
         var parts = new List<PartSnapshot>();
+        var withoutText = new List<string>();
+        var files = new List<string>();
+        string? truncated = null;
         Walk(item, treePath, location?.FilePath, location?.Names, depth: 0, root: true);
-        return parts;
+        return new CollectedParts(parts, withoutText, files, truncated);
 
         void Walk(object node, string path, string? file, IReadOnlyList<string>? names, int depth, bool root)
         {
-            if (parts.Count >= MaxParts)
+            if (parts.Count >= MaxBackupParts)
+            {
+                truncated ??= $"more than {MaxBackupParts} parts";
                 return;
+            }
             var declaration = ReadAspect(node, implementation: false);
             var implementation = ReadAspect(node, implementation: true);
+            var kind = DescribeItem(node);
             if (root || declaration is not null || implementation is not null)
-                parts.Add(new PartSnapshot(path, DescribeItem(node), declaration, implementation, file, names));
-            if (depth >= 8)
-                return;
+                parts.Add(new PartSnapshot(path, kind, declaration, implementation, file, names));
+            else if (kind != "Folder")
+                withoutText.Add($"{path} ({kind})");
+            if (!root && file is not null && names is { Count: 1 })
+                files.Add(file);
             var count = TryGetInt(() => Convert.ToInt32(ComGet(node, "ChildCount")));
+            if (depth >= MaxBackupDepth)
+            {
+                if (count > 0)
+                    truncated ??= $"'{path}' is more than {MaxBackupDepth} levels deep";
+                return;
+            }
             for (var i = 1; i <= count; i++)
             {
                 if (TryGetComChild(node, i) is not { } child)
@@ -187,8 +217,17 @@ public sealed partial class XaeShellSession
     /// </summary>
     private string TakeBackup(object item, string treePath, string operation, string? aspect, string? sha256Before, PlcFileLocation? location, bool forDelete)
     {
-        var parts = CollectParts(item, treePath, location);
+        var collected = CollectAll(item, treePath, location);
+        if (forDelete && collected.Truncated is { } limit)
+            throw new InvalidDataException($"The backup would be incomplete: {limit}.");
+        var parts = collected.Parts;
         var root = parts[0];
+        var notes = new List<string>();
+        if (collected.Truncated is { } stopped)
+            notes.Add($"The backup stopped at a limit ({stopped}); parts beyond it are not in it.");
+        if (collected.WithoutText.Count > 0)
+            notes.Add($"Tree items without a declaration or implementation (only their native file, if listed, is in the backup): {string.Join(", ", collected.WithoutText.Take(50))}" +
+                      (collected.WithoutText.Count > 50 ? $" and {collected.WithoutText.Count - 50} more." : "."));
         var unsaved = new List<string>();
         foreach (var file in parts.Select(p => p.File).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
             unsaved.AddRange(UnsavedDocumentsOf(file).Select(d => $"{d} (unsaved document)"));
@@ -215,7 +254,11 @@ public sealed partial class XaeShellSession
             Aspect: aspect,
             Sha256Before: sha256Before,
             NativeFile: forDelete ? location?.FilePath : null,
-            FileOwner: location is { Names.Count: 1 });
+            FileOwner: location is { Names.Count: 1 },
+            Notes: notes,
+            ChildNativeFiles: forDelete
+                ? collected.ObjectFiles.Where(f => !string.Equals(f, location?.FilePath, StringComparison.OrdinalIgnoreCase)).ToList()
+                : null);
         var folder = BackupStore.Create(request);
         try { BackupStore.Prune(keep: folder); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -272,15 +315,17 @@ public sealed partial class XaeShellSession
             var item = ComInvoke(sysManager, "LookupTreeItem", treePath)!;
             var kind = DescribeItem(item);
             var location = TryLocate(item);
-            var parts = CollectParts(item, treePath, location);
+            var collected = CollectAll(item, treePath, location);
+            var parts = collected.Parts;
             var root = parts[0];
             var declarationHash = root.Declaration is null ? null : PlcWriteProtocol.Hash(root.Declaration);
             var implementationHash = root.Implementation is null ? null : PlcWriteProtocol.Hash(root.Implementation);
             var partPaths = parts.Select(p => p.TreePath).ToList();
 
+            bool? restorable = null;
             PlcDeleteResult Result(bool applied, bool succeeded, string? error, string? detail, bool conflict = false, string? currentHash = null) =>
                 new(applied, succeeded, treePath, safetyReason, error, detail, partPaths, backup, conflict, currentHash, declarationHash, implementationHash,
-                    warnings.Count > 0 ? warnings : null);
+                    warnings.Count > 0 ? warnings : null, Restorable: restorable);
 
             foreach (var (expected, text, what) in new[] { (options.ExpectedDeclarationHash, root.Declaration, "declaration"), (options.ExpectedImplementationHash, root.Implementation, "implementation") })
             {
@@ -300,9 +345,27 @@ public sealed partial class XaeShellSession
                 warnings.Add($"Variables with %I/%Q addresses: {string.Join(", ", ioVariables.Take(20))}{(ioVariables.Count > 20 ? " ..." : "")}. " +
                              "Their I/O links may not survive a delete and a later restore; do not build or save between the two.");
 
+            // A backup that stopped at a limit is not a backup of what goes: refuse rather than delete more than is kept.
+            if (collected.Truncated is { } limit)
+                return Result(false, false, $"'{treePath}' is too large for a complete backup ({limit}). Delete smaller parts of it one by one. Nothing was deleted.", null);
+            if (collected.WithoutText.Count > 0)
+                warnings.Add($"{collected.WithoutText.Count} item(s) below '{treePath}' have no declaration or implementation, so the backup holds no text for them " +
+                             $"(only their native file when it has one): {string.Join(", ", collected.WithoutText.Take(20))}{(collected.WithoutText.Count > 20 ? " ..." : "")}.");
+
+            // Whether restore_plc_object_backup can bring it back: only an object that owns its native file, by the native import.
+            restorable = PlcRestorePlanner.CanRecreate(location is not null, location is { Names.Count: 1 }, treePath.Contains('^'), NativeImportRestoreProven);
+            var restoreText = restorable == true
+                ? "restore_plc_object_backup brings it back."
+                : $"restore_plc_object_backup cannot bring it back: {(kind == "Folder" ? "a folder" : location is { Names.Count: > 1 } ? "a member (action, method, property, transition)" : "this object")} " +
+                  "has no proven route to be recreated. The backup holds the texts" + (kind == "Folder" ? " and the native files of the objects in it" : "") + "; recreate it by hand if it is needed.";
+            if (restorable == false)
+                warnings.Add(restoreText);
+
             var detail = $"'{treePath}' ({kind}) with {parts.Count - 1} part(s) below it.";
             if (options.DryRun)
-                return Result(false, true, null, "Would delete " + detail + " A backup of every part is taken first.");
+                return Result(false, true, null, "Would delete " + detail + (restorable == true
+                    ? " A backup of every part and the native file is taken first; " + restoreText
+                    : " A backup of the texts is taken first, but " + restoreText));
 
             if (PlcLoginState() is true)
                 return Result(false, false, "The PLC project is logged in (XAE is in online mode). Log out in XAE, then retry. Nothing was deleted.", null);
@@ -333,7 +396,7 @@ public sealed partial class XaeShellSession
             var gone = TryLookupTreeItem(sysManager, treePath) is null;
             BackupStore.Complete(backup, null, gone ? "deleted" : "DeleteChild returned, but the object still resolves");
             return gone
-                ? Result(true, true, null, $"Deleted {detail} The backup is in BackupPath; restore_plc_object_backup brings it back.")
+                ? Result(true, true, null, $"Deleted {detail} The backup is in BackupPath; {restoreText}")
                 : Result(true, false, $"DeleteChild returned, but '{treePath}' still resolves.", null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not XaeDialogBlockedException)
@@ -468,8 +531,22 @@ public sealed partial class XaeShellSession
                     guidRestored = manifest.Guid is null ? null : string.Equals(guid, manifest.Guid, StringComparison.OrdinalIgnoreCase);
                     if (guidRestored == false)
                         warnings.Add($"The object came back with the GUID {guid ?? "(none)"} instead of {manifest.Guid}; references by GUID and version-control history see a new object.");
-                    if (location.FilePath.StartsWith(backup.Folder, StringComparison.OrdinalIgnoreCase))
-                        warnings.Add($"XAE keeps the imported file in the backup folder ('{location.FilePath}'); move the object into the project before the backup is pruned.");
+                    if (location.FilePath.StartsWith(backup.Folder.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // The project now uses a file inside the backup: pruning must never delete that folder.
+                        var reason = $"The project uses '{location.FilePath}' (restored on {DateTime.Now:yyyy-MM-dd HH:mm}). Delete this folder by hand only after the object's file is in the project folder.";
+                        try
+                        {
+                            BackupStore.Keep(backup.Folder, reason);
+                            warnings.Add($"XAE keeps the imported file in the backup folder ('{location.FilePath}'). The backup is marked so that pruning never removes it. " +
+                                         "Delete that folder by hand only after the object's file is in the project folder.");
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
+                        {
+                            warnings.Add($"XAE keeps the imported file in the backup folder ('{location.FilePath}'), and the backup could not be marked to survive pruning ({ex.Message}). " +
+                                         "Move the object's file into the project before old backups are pruned.");
+                        }
+                    }
                 }
             }
             else if (TryLookupTreeItem(sysManager, manifest.TreePath) is { } rootItem)

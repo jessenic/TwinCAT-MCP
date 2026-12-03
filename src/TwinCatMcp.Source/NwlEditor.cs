@@ -348,6 +348,9 @@ public static class NwlEditor
         public XElement ListElement => NetworkList(Root);
         public List<XElement> Networks => ListElement.Elements("o").ToList();
 
+        /// <summary>The body is LD (DefaultViewMode), not FBD.</summary>
+        public bool IsLd => string.Equals(Unquote(FieldValue(Data, "DefaultViewMode")).Trim(), "Ld", StringComparison.OrdinalIgnoreCase);
+
         public ArgumentException Error(string message) => new($"{Where}: {message}");
 
         public long NewId()
@@ -591,6 +594,17 @@ public static class NwlEditor
                 _ => null,
             };
             string encoding;
+            if (IsLd && TypeOf(input) != "BoxTreeOperand" && flagsObject is { Name.LocalName: "o" })
+            {
+                // XAE's encoding for a box-fed pin (the feeding item's Flags) was measured from a PLCopen FBD import
+                // only (docs/GRAPHICAL_PROBES.md, Q2). In LD the exporter drops an edge on a box node (4026) and every
+                // box-node flag (4024), so an edge there is not written. A negation is written and said so.
+                if ((modifier & (NwlFlags.RisingEdgeBit | NwlFlags.FallingEdgeBit)) != 0)
+                    throw Error($"pin {index + 1} of box {op.ElementId} is fed by a {TypeOf(input)}. In LD an edge on such a pin has no measured encoding " +
+                                "(the probes measured it in FBD only, and the LD export drops it). Put the edge on a contact, or feed the pin from a variable.");
+                if (modifier != 0)
+                    Notes.Add($"box {op.ElementId}, pin {index + 1}: in LD the negation of a box-fed pin uses the FBD encoding (measured in FBD only; the 4024 LD export drops it). Build and check the view in XAE.");
+            }
             if (flagsObject is { Name.LocalName: "o" })
             {
                 encoding = TypeOf(input) == "BoxTreeOperand" ? "the operand's Flags" : $"the Flags of the feeding {TypeOf(input)}";
@@ -725,10 +739,37 @@ public static class NwlEditor
                 return null;
             }
             var network = networks[index - 1];
+            var backwardBefore = BackwardJumps();
             Detach(network);
             InsertNetwork(network, to);
+            // A jump that went forward and now goes back is a loop inside one PLC cycle: it ends only when its
+            // condition changes and can trip the task watchdog. The move is refused; a backward jump that was there
+            // before stays as it is.
+            if (BackwardJumps().Where(j => !backwardBefore.Contains(j)).ToList() is { Count: > 0 } created)
+                throw Error($"moving network {index} to position {to} turns {created.Count} forward jump(s) into backward jump(s): " +
+                            string.Join(", ", created.Select(j => $"JMP {OperandText(j).Trim()} in network {NumberOf(NetworkOf(j))}")) + ". " +
+                            "A backward jump loops inside one PLC cycle. Move the jump and its label together, or change the jump first.");
             Notes.Add($"network {index} moved to position {to}.");
             return null; // a pure reorder: the checks match the networks by content
+        }
+
+        /// <summary>The jump coils whose label is in the same or an earlier network.</summary>
+        private HashSet<XElement> BackwardJumps()
+        {
+            var networks = Networks;
+            var labels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < networks.Count; i++)
+            {
+                if (Unquote(FieldValue(networks[i], "Label")).Trim() is { Length: > 0 } label)
+                    labels.TryAdd(label, i);
+            }
+            var result = new HashSet<XElement>();
+            foreach (var jump in Data.Descendants("o").Where(o => NwlValidator.IsCoil(o) && (FlagsValue(Field(o, "Flags")) & (NwlFlags.Jump | NwlFlags.Return)) == NwlFlags.Jump))
+            {
+                if (labels.TryGetValue(OperandText(jump).Trim(), out var target) && target <= networks.IndexOf(NetworkOf(jump)))
+                    result.Add(jump);
+            }
+            return result;
         }
 
         private GraphicalEditScope? DuplicateNetwork(NwlElementOperation op)
@@ -788,7 +829,11 @@ public static class NwlEditor
                 Notes.Add($"the copy's label is '{fresh}' (labels are unique).");
             }
 
+            var backwardBefore = BackwardJumps();
             InsertNetwork(copy, to);
+            if (BackwardJumps().Where(j => !backwardBefore.Contains(j)).ToList() is { Count: > 0 } created)
+                throw Error($"the copy at position {to} holds {created.Count} jump(s) that go back to a label before them ({string.Join(", ", created.Select(j => $"JMP {OperandText(j).Trim()}"))}). " +
+                            "A backward jump loops inside one PLC cycle. Put the copy in front of the label.");
             Notes.Add($"network {index} copied to position {to} with {ids} new Id(s){(remap.Count > 0 ? $" and new VarIds for {remap.Count} rung condition(s)" : "")}; " +
                       $"the copy's network Id is {FieldValue(copy, "Id")}.");
             return new GraphicalEditScope("insert", to);
@@ -863,6 +908,9 @@ public static class NwlEditor
             var at = (op.Pin ?? count + 1) - 1;
             if (at < 0 || at > count)
                 throw Error($"pin {at + 1} is out of range: the box has {count} input(s), so 1 to {count + 1}.");
+            // MUX: the first input is the selector K. A new input there would become the selector.
+            if (callType == "Mux" && at == 0)
+                throw Error($"pin 1 of MUX box {op.ElementId} is the selector K, not a data input. Data inputs go at pin 2 to {count + 1}.");
             var text = op.Text!.Trim();
             var type = Symbols.TypeOf(text) ?? (string.IsNullOrWhiteSpace(op.Type) ? null : op.Type!.Trim());
             var item = NewBoxTreeOperand(text, type);
@@ -977,25 +1025,50 @@ public static class NwlEditor
                 if (oldNames[i].Length > 0 && oldInputs[i].Name == "o" && !IsEmptyOperandItem(oldInputs[i]))
                     inputs[oldNames[i]] = oldInputs[i];
             }
+            // The modifiers of what is kept stay with it: an InputFlags entry of a kept input, and the Flags of a
+            // stored output (negated, set, reset, edge) that the caller does not rebind.
+            var inputFlags = new Dictionary<string, XElement>(StringComparer.OrdinalIgnoreCase);
+            var oldFlagList = List(box, "InputFlags").ToList();
+            for (var i = 0; i < oldFlagList.Count && i < oldNames.Count; i++)
+            {
+                if (oldNames[i].Length > 0 && inputs.ContainsKey(oldNames[i]) && oldFlagList[i].Name == "o" && FlagsValue(oldFlagList[i]) != 0)
+                    inputFlags[oldNames[i]] = oldFlagList[i];
+            }
             var outputs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var outputFlags = new Dictionary<string, XElement>(StringComparer.OrdinalIgnoreCase);
             var oldOutputs = List(Field(box, "OutputItems"), "OutputItems").ToList();
             var oldOutNames = List(Field(box, "OutputParam"), "Names").Select(ValueOf).ToList();
             for (var k = 0; k < oldOutputs.Count && k < oldOutNames.Count; k++)
             {
                 if (oldOutputs[k].Name == "o" && OperandText(oldOutputs[k]).Trim() is { Length: > 0 } stored)
+                {
                     outputs[oldOutNames[k]] = stored;
+                    if (Field(oldOutputs[k], "Flags") is { Name.LocalName: "o" } flags && FlagsValue(flags) != 0)
+                        outputFlags[oldOutNames[k]] = flags;
+                }
             }
             foreach (var (pin, value) in op.Inputs ?? [])
+            {
                 inputs.Remove(pin);
+                inputFlags.Remove(pin);
+            }
             foreach (var (pin, value) in op.Outputs ?? [])
+            {
                 outputs[pin] = value;
+                outputFlags.Remove(pin);
+            }
             var lost = inputs.Keys.Where(k => pins.Inputs.All(p => !string.Equals(p.Name, k, StringComparison.OrdinalIgnoreCase)))
                 .Concat(outputs.Keys.Where(k => pins.Outputs.All(p => !string.Equals(p.Name, k, StringComparison.OrdinalIgnoreCase))))
                 .ToList();
             if (lost.Count > 0)
                 Notes.Add($"box {op.ElementId}: {newType} has no pin(s) {string.Join(", ", lost)}; what was connected there is dropped (the removal check counts it).");
 
-            var (rebuilt, firstTarget) = BuildFbBox(newType, instance, pins, op.Inputs, outputs, inputs);
+            var (rebuilt, firstTarget) = BuildFbBox(newType, instance, pins, op.Inputs, outputs, inputs, inputFlags, outputFlags);
+            var keptModifiers = inputFlags.Keys.Where(k => pins.Inputs.Any(p => string.Equals(p.Name, k, StringComparison.OrdinalIgnoreCase)))
+                .Concat(outputFlags.Keys.Where(k => pins.Outputs.Skip(1).Any(p => string.Equals(p.Name, k, StringComparison.OrdinalIgnoreCase))))
+                .ToList();
+            if (keptModifiers.Count > 0)
+                Notes.Add($"box {op.ElementId}: the modifiers on {string.Join(", ", keptModifiers)} are kept.");
             if (firstTarget is not null)
                 throw Error($"output {pins.Outputs[0].Name} continues the network; it is stored where the box's first output was stored before. Leave it out of outputs.");
             if (box.Attribute("t") is null)
@@ -1076,7 +1149,8 @@ public static class NwlEditor
         /// Returns the variable the first output is stored in, if any (it needs an assignment around the box).
         /// </summary>
         private (XElement Box, string? FirstTarget) BuildFbBox(string boxType, string instance, PlcFbInterface pins,
-            IReadOnlyDictionary<string, string>? inputValues, IReadOnlyDictionary<string, string>? outputValues, Dictionary<string, XElement>? keepInputs)
+            IReadOnlyDictionary<string, string>? inputValues, IReadOnlyDictionary<string, string>? outputValues, Dictionary<string, XElement>? keepInputs,
+            IReadOnlyDictionary<string, XElement>? keepInputFlags = null, IReadOnlyDictionary<string, XElement>? keepOutputFlags = null)
         {
             foreach (var pin in (inputValues ?? new Dictionary<string, string>()).Keys)
             {
@@ -1104,12 +1178,17 @@ public static class NwlEditor
                     continue;
                 }
                 var type = string.IsNullOrEmpty(value) ? null : Symbols.TypeOf(value) ?? pins.Outputs[k].Type;
-                outputItems.Add(NewOperand(value ?? "", type, lvalue: true, instance: false, flags: 0, typed: false, nullType: string.IsNullOrEmpty(value)));
+                var output = NewOperand(value ?? "", type, lvalue: true, instance: false, flags: 0, typed: false, nullType: string.IsNullOrEmpty(value));
+                if (!string.IsNullOrEmpty(value) && keepOutputFlags is not null && keepOutputFlags.TryGetValue(pins.Outputs[k].Name, out var outputFlags) &&
+                    Field(output, "Flags") is { } fresh)
+                    fresh.ReplaceWith(new XElement(outputFlags));
+                outputItems.Add(output);
             }
             if (pins.Outputs.Count == 0)
                 outputItems.Add(new XElement("n"));
 
             var inputItems = new XElement("l2", new XAttribute("n", "InputItems"));
+            var inputFlagEntries = new List<XElement>();
             foreach (var pin in pins.Inputs)
             {
                 if (keepInputs is not null && keepInputs.TryGetValue(pin.Name, out var kept) &&
@@ -1119,8 +1198,10 @@ public static class NwlEditor
                     copy.Attribute("t")?.Remove();
                     copy.SetAttributeValue("t", TypeOf(kept));
                     inputItems.Add(copy);
+                    inputFlagEntries.Add(keepInputFlags is not null && keepInputFlags.TryGetValue(pin.Name, out var entry) ? new XElement(entry) : NewFlags(0));
                     continue;
                 }
+                inputFlagEntries.Add(NewFlags(0));
                 var value = inputValues?.FirstOrDefault(p => string.Equals(p.Key, pin.Name, StringComparison.OrdinalIgnoreCase)).Value?.Trim();
                 if (value is not null && value.Contains('"'))
                     throw Error($"input {pin.Name}: an operand text cannot contain a double quote.");
@@ -1133,7 +1214,10 @@ public static class NwlEditor
                 instanceOperand,
                 new XElement("o", new XAttribute("n", "OutputItems"), new XAttribute("t", "OutputItemList"), outputItems),
                 NewFlagsObject("Flags", 0, fixedValue: true),
-                new XElement("n", new XAttribute("n", "InputFlags")),
+                // InputFlags stays null unless a kept input brings a modifier; then one entry per input (a short list drops the POU from the build).
+                inputFlagEntries.Any(e => FlagsValue(e) != 0)
+                    ? new XElement("l2", new XAttribute("n", "InputFlags"), new XAttribute("cet", "Flags"), inputFlagEntries)
+                    : new XElement("n", new XAttribute("n", "InputFlags")),
                 inputItems,
                 ParamList("InputParam", pins.Inputs),
                 ParamList("OutputParam", pins.Outputs),

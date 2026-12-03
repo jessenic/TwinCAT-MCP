@@ -194,13 +194,19 @@ public sealed partial class XaeShellSession
             progress.BackupPath = backup;
 
             // ---- 4. the declaration first, then the implementation ----
+            // Each write expects the text the checks of step 1 saw: a change made in XAE since then (during the check
+            // of step 2, for example) is a conflict, and that part is not written.
             PlcCodeWriteResult? declarationWrite = null, implementationWrite = null;
             if (request.Declaration is { } declarationText)
             {
                 progress.Step = "the declaration write";
                 progress.DeclarationStarted = true;
                 declarationWrite = WriteStep("declaration", () => WriteLocked(treePath, implementation: false, _ => declarationText,
-                    new PlcCodeWriteOptions { ExpectedHash = request.ExpectedDeclarationHash, SkipBackup = true }, safetyReason, []));
+                    new PlcCodeWriteOptions
+                    {
+                        ExpectedHash = request.ExpectedDeclarationHash ?? (declarationBefore is null ? null : PlcWriteProtocol.Hash(declarationBefore)),
+                        SkipBackup = true,
+                    }, safetyReason, []));
             }
             if (request.Implementation is { } bodyFrom && declarationWrite is not { Succeeded: false })
             {
@@ -209,7 +215,7 @@ public sealed partial class XaeShellSession
                 implementationWrite = WriteStep("implementation", () => WriteLocked(treePath, implementation: true, bodyFrom,
                     new PlcCodeWriteOptions(AllowRemoval: request.AllowRemoval, Scope: request.Scope)
                     {
-                        ExpectedHash = request.ExpectedImplementationHash,
+                        ExpectedHash = request.ExpectedImplementationHash ?? (implementationBefore is null ? null : PlcWriteProtocol.Hash(implementationBefore)),
                         Precondition = request.ImplementationPrecondition,
                         SkipBackup = true,
                     }, safetyReason, []));
@@ -251,15 +257,18 @@ public sealed partial class XaeShellSession
                 progress.Step = "the rollback";
                 progress.RollbackStarted = true;
                 rollback = [];
+                // Only a part the edit wrote (or may have written) is put back, and only while it holds what the
+                // write left: a part a write refused (a conflict, a check) was not touched, and text that changed
+                // after the write is somebody else's and is not overwritten.
                 if (implementationWrite is not null)
-                    rollback.Add(RollbackPart(sysManager, treePath, implementation: true, implementationBefore!, safetyReason));
+                    rollback.Add(RollbackPart(sysManager, treePath, implementation: true, implementationBefore!, implementationWrite, implementationCheck, safetyReason));
                 if (declarationWrite is not null)
-                    rollback.Add(RollbackPart(sysManager, treePath, implementation: false, declarationBefore!, safetyReason));
-                if (rollback.Any(p => p.State != "Restored"))
+                    rollback.Add(RollbackPart(sysManager, treePath, implementation: false, declarationBefore!, declarationWrite, declarationCheck, safetyReason));
+                if (rollback.Any(p => p.State is not ("Restored" or "NotWritten")))
                 {
                     objectBlocked = true;
                     Block(treePath, BlockText(treePath, backup,
-                        "a rollback left " + string.Join(", ", rollback.Where(p => p.State != "Restored").Select(p => $"the {p.Aspect} {p.State}"))));
+                        "a rollback left " + string.Join(", ", rollback.Where(p => p.State is not ("Restored" or "NotWritten")).Select(p => $"the {p.Aspect} {p.State}"))));
                 }
             }
 
@@ -309,7 +318,9 @@ public sealed partial class XaeShellSession
             if (rolledBack)
                 errors.Add(objectBlocked
                     ? "The rollback did not restore every part (see Rollback); further writes to the object are refused in this session."
-                    : "The edit was rolled back: both parts hold the text from before.");
+                    : rollback!.Any(p => p.State == "NotWritten")
+                        ? "The edit was rolled back: every part it wrote holds the text from before, and a part it did not write was left as it is."
+                        : "The edit was rolled back: both parts hold the text from before.");
             else if (!request.RollbackOnError && (writeFailed || newErrors > 0))
                 errors.Add($"rollbackOnError=false: the object keeps what was written. The text from before is in '{backup}'.");
             if (verification is { Ran: true, CompilerVerdict: false } && newErrors == 0)
@@ -374,18 +385,29 @@ public sealed partial class XaeShellSession
 
     /// <summary>
     /// Writes one part's text from before back (exact text, read back) and says what it holds now: "Restored",
-    /// "NotRestored" (it holds other text) or "Unknown" (it could not be read).
+    /// "NotWritten" (the edit's write never touched it, so it is left alone), "NotRestored" (it holds other text,
+    /// also text that changed after the write and is not overwritten) or "Unknown" (it could not be read).
     /// </summary>
-    private PlcRestorePartResult RollbackPart(object sysManager, string treePath, bool implementation, string before, string safetyReason)
+    private PlcRestorePartResult RollbackPart(object sysManager, string treePath, bool implementation, string before, PlcCodeWriteResult write,
+        PlcCodeWriteResult? check, string safetyReason)
     {
         var aspect = implementation ? "implementation" : "declaration";
         var hashBefore = PlcWriteProtocol.Hash(before);
+        if (!PlcEditTransaction.WriteTouched(write.Applied, write.MayHaveApplied, write.Blocked))
+            return new PlcRestorePartResult(treePath, aspect, "NotWritten", "the write did not change it (" + (write.Conflict ? "a conflict" : "refused") + "); left as it is");
+        // What the write left: the hash read back after it, or (when it could not be read) the text it asked for.
+        var left = write.Sha256After ?? check?.Sha256After;
         try
         {
-            if (ReadAspect(ComInvoke(sysManager, "LookupTreeItem", treePath)!, implementation) is { } now && PlcWriteProtocol.Hash(now) == hashBefore)
+            var now = ReadAspect(ComInvoke(sysManager, "LookupTreeItem", treePath)!, implementation);
+            var nowHash = now is null ? null : PlcWriteProtocol.Hash(now);
+            if (nowHash == hashBefore)
                 return new PlcRestorePartResult(treePath, aspect, "Restored", "already holds the text from before");
+            if (!PlcEditTransaction.MayRollBack(nowHash, left))
+                return new PlcRestorePartResult(treePath, aspect, "NotRestored",
+                    $"it holds text that neither the edit nor the state before wrote (changed in XAE after the write?); it was not overwritten. Current hash {nowHash?[..Math.Min(16, nowHash.Length)] ?? "(none)"}");
             FaultForTests("restore-" + aspect);
-            var written = WriteLocked(treePath, implementation, _ => before, new PlcCodeWriteOptions { Restore = true, SkipBackup = true }, safetyReason, []);
+            var written = WriteLocked(treePath, implementation, _ => before, new PlcCodeWriteOptions { Restore = true, SkipBackup = true, ExpectedHash = nowHash }, safetyReason, []);
             var state = written.Succeeded && written.Verified ? "Restored"
                 : written.MayHaveApplied || written.Blocked || written.StoredState == "unknown" ? "Unknown"
                 : "NotRestored";

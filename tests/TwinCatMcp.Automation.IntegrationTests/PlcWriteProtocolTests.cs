@@ -447,6 +447,135 @@ public sealed class PlcWriteProtocolTests : IDisposable
     }
 
     [Fact]
+    public void A_write_lock_this_process_may_not_open_refuses_and_never_falls_back_to_another_name()
+    {
+        var solution = Path.Combine(_root, "Denied" + Guid.NewGuid().ToString("N") + ".sln");
+        var opened = new List<string>();
+        var original = PlcWriteLock.OpenMutex;
+        PlcWriteLock.OpenMutex = name =>
+        {
+            opened.Add(name);
+            throw new UnauthorizedAccessException("Access to the path is denied.");
+        };
+        try
+        {
+            var held = PlcWriteLock.TryAcquire(solution, TimeSpan.FromMilliseconds(100), out _, out var refusal);
+            Assert.Null(held);
+            Assert.Contains("other rights", refusal);
+            Assert.Equal([PlcWriteLock.MutexName(solution)], opened);
+        }
+        finally
+        {
+            PlcWriteLock.OpenMutex = original;
+        }
+    }
+
+    // ---- backups of removed objects ----
+
+    [Fact]
+    public void A_delete_backup_survives_any_number_of_later_write_backups()
+    {
+        var store = new PlcBackupStore(Path.Combine(_root, "retention"), maxAgeDays: 30, maxCount: 20);
+        var t0 = new DateTime(2026, 6, 1, 8, 0, 0);
+        var deleted = store.Create(Request("delete"), t0);
+        string last = deleted;
+        for (var i = 1; i <= 25; i++)
+        {
+            last = store.Create(Request("write"), t0.AddSeconds(i));
+            store.Prune(t0.AddSeconds(i), keep: last);
+        }
+        Assert.True(Directory.Exists(deleted));
+        // The write backups are still bounded.
+        Assert.Equal(20, Directory.GetDirectories(store.Root).Count(d => PlcBackupStore.ReadManifest(d).Operation == "write"));
+
+        // A delete backup goes by age, like every other.
+        Assert.Contains(deleted, store.Prune(t0.AddDays(31)));
+    }
+
+    [Fact]
+    public void A_backup_the_project_uses_is_never_pruned()
+    {
+        var store = new PlcBackupStore(Path.Combine(_root, "kept"), maxAgeDays: 1, maxCount: 1);
+        var t0 = new DateTime(2026, 6, 1, 8, 0, 0);
+        var used = store.Create(Request("delete"), t0);
+        store.Keep(used, "The project uses a file in it.");
+        store.Create(Request("delete"), t0.AddHours(1));
+        store.Create(Request("delete"), t0.AddHours(2));
+        var removed = store.Prune(t0.AddDays(10));
+        Assert.DoesNotContain(used, removed);
+        Assert.True(Directory.Exists(used));
+        Assert.Equal("The project uses a file in it.", PlcBackupStore.ReadManifest(used).KeepReason);
+    }
+
+    [Fact]
+    public void A_folder_backup_copies_the_native_files_of_its_objects_and_is_refused_as_a_restore()
+    {
+        var a = Path.Combine(_root, "srcA", "FB_A.TcPOU");
+        var b = Path.Combine(_root, "srcB", "FB_A.TcPOU"); // the same file name in another folder
+        foreach (var file in new[] { a, b })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "<TcPlcObject />" + file.Length);
+        }
+        var store = new PlcBackupStore(Path.Combine(_root, "folders"));
+        var request = new PlcBackupRequest("delete", "TIPC^Plc1^Plc1 Project^POUs^Old", "TIPC^Plc1^Plc1 Project^POUs", "Plc1", "Folder", null, null,
+            HadUnsavedChanges: false, UnsavedDocuments: null,
+            Parts: [new PlcBackupPartText("TIPC^Plc1^Plc1 Project^POUs^Old", "Folder", null, null, null)],
+            FileOwner: false, ChildNativeFiles: [a, b, a]);
+        var folder = store.Create(request);
+        var manifest = PlcBackupStore.ReadManifest(folder);
+        Assert.Equal(2, manifest.ChildNativeFiles!.Count);
+        Assert.All(manifest.ChildNativeFiles, f => Assert.True(File.Exists(Path.Combine(folder, f.File))));
+
+        var gone = manifest.Parts.Select(p => new PlcPartState(p.TreePath, false, null, null, null)).ToList();
+        var plan = PlcRestorePlanner.Plan(manifest, gone, nativeImportProven: true);
+        Assert.Equal("refused", plan.Route);
+        Assert.Contains("folder", plan.Refusal);
+        Assert.Contains("native-children", plan.Refusal);
+
+        Assert.False(PlcRestorePlanner.CanRecreate(hasNativeFile: false, fileOwner: false, hasParent: true, nativeImportProven: true));
+        Assert.False(PlcRestorePlanner.CanRecreate(hasNativeFile: true, fileOwner: false, hasParent: true, nativeImportProven: true));
+        Assert.True(PlcRestorePlanner.CanRecreate(hasNativeFile: true, fileOwner: true, hasParent: true, nativeImportProven: true));
+    }
+
+    [Fact]
+    public void A_replaced_object_is_deleted_for_its_restore_only_when_the_backup_can_bring_it_back()
+    {
+        var native = Path.Combine(_root, "replace", "FB_Unit.TcPOU");
+        Directory.CreateDirectory(Path.GetDirectoryName(native)!);
+        File.WriteAllText(native, "<TcPlcObject />");
+        var store = new PlcBackupStore(Path.Combine(_root, "replace-backups"));
+        var good = store.Load(store.Create(Request("import-replace", nativeFile: native)));
+        Assert.Null(XaeShellSession.ReplacedRestoreRefusal(good));
+
+        var changedFolder = store.Create(Request("import-replace", nativeFile: native), DateTime.Now.AddSeconds(1));
+        var changed = store.Load(changedFolder);
+        File.AppendAllText(Path.Combine(changedFolder, changed.Manifest.NativeFile!.File), " ");
+        Assert.Contains("changed after the backup", XaeShellSession.ReplacedRestoreRefusal(changed));
+
+        var member = store.Load(store.Create(Request("import-replace", nativeFile: native, fileOwner: false), DateTime.Now.AddSeconds(2)));
+        Assert.NotNull(XaeShellSession.ReplacedRestoreRefusal(member));
+    }
+
+    // ---- the rollback of edit_plc_object ----
+
+    [Fact]
+    public void A_rollback_touches_only_parts_the_edit_wrote_and_only_while_they_hold_what_it_wrote()
+    {
+        // A write refused before its setter ran (a conflict) is not rolled back.
+        Assert.False(PlcEditTransaction.WriteTouched(applied: false, mayHaveApplied: false, blocked: false));
+        Assert.True(PlcEditTransaction.WriteTouched(applied: true, mayHaveApplied: false, blocked: false));
+        Assert.True(PlcEditTransaction.WriteTouched(applied: false, mayHaveApplied: true, blocked: false));
+
+        var written = PlcWriteProtocol.Hash("x := 2;");
+        var userChange = PlcWriteProtocol.Hash("x := 3;");
+        Assert.True(PlcEditTransaction.MayRollBack(written, written));
+        Assert.False(PlcEditTransaction.MayRollBack(userChange, written));
+        Assert.False(PlcEditTransaction.MayRollBack(null, written));
+        Assert.False(PlcEditTransaction.MayRollBack(written, null));
+    }
+
+    [Fact]
     public void Waiting_for_a_project_stops_at_the_bound()
     {
         var slept = TimeSpan.Zero;

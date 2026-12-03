@@ -208,6 +208,7 @@ public sealed class PlcWriteProtocolE2eTests : IAsyncLifetime
                 new PlcDeleteOptions(ExpectedDeclarationHash: read.DeclarationHash, ExpectedImplementationHash: read.ImplementationHash), "e2e", ct);
             _output.WriteLine("delete: " + JsonSerializer.Serialize(deleted));
             Assert.True(deleted.Succeeded, deleted.Error);
+            Assert.True(deleted.Restorable);
             Assert.NotNull(deleted.BackupPath);
             Assert.False((await session.ReadPlcObjectCodeAsync(block, ct)).Succeeded);
             var manifest = PlcBackupStore.ReadManifest(deleted.BackupPath);
@@ -232,6 +233,56 @@ public sealed class PlcWriteProtocolE2eTests : IAsyncLifetime
             Assert.True(now.Succeeded, now.Error);
             Assert.True(restored.GuidRestored);
             Assert.Equal(original, await FingerprintAsync(parts, ct));
+        }
+        catch
+        {
+            await EndOwnedXaeAsync();
+            throw;
+        }
+    }
+
+    [XaeScratchE2eFact]
+    public async Task A_deleted_folder_or_member_is_reported_as_not_restorable_and_keeps_the_native_files()
+    {
+        var session = _session!;
+        var ct = CancellationToken.None;
+        try
+        {
+            var parts = await CreateUnitAsync("FB_Kept", ct);
+            var folder = await session.CreatePlcObjectAsync(Root, "OldParts", "Folder", new PlcObjectCreateOptions(), "e2e", ct);
+            Assert.True(folder.Succeeded, folder.Error);
+            var inner = await session.CreatePlcObjectAsync(folder.TreePath!, "FB_Inner", "FunctionBlock", new PlcObjectCreateOptions(Language: "ST"), "e2e", ct);
+            Assert.True(inner.Succeeded, inner.Error);
+            Assert.True((await session.WritePlcObjectCodeAsync(inner.TreePath!, true, "bOut := TRUE;\r\n", false, "e2e", ct)).Succeeded);
+            Assert.True((await session.SaveAllAsync("e2e", ct)).Succeeded);
+
+            // A member: the backup holds its texts, but the restore has no proven route.
+            var member = await session.DeletePlcObjectAsync(parts[0] + "^DoIt", new PlcDeleteOptions(DryRun: true), "e2e", ct);
+            _output.WriteLine("member dry run: " + JsonSerializer.Serialize(member));
+            Assert.True(member.Succeeded, member.Error);
+            Assert.False(member.Restorable);
+            Assert.Contains("cannot bring it back", member.Detail);
+
+            var dry = await session.DeletePlcObjectAsync(folder.TreePath!, new PlcDeleteOptions(DryRun: true), "e2e", ct);
+            _output.WriteLine("folder dry run: " + JsonSerializer.Serialize(dry));
+            Assert.False(dry.Restorable);
+            Assert.Contains("cannot bring it back", dry.Detail);
+
+            var deleted = await session.DeletePlcObjectAsync(folder.TreePath!, new PlcDeleteOptions(), "e2e", ct);
+            _output.WriteLine("folder delete: " + JsonSerializer.Serialize(deleted));
+            Assert.True(deleted.Succeeded, deleted.Error);
+            Assert.False(deleted.Restorable);
+            Assert.DoesNotContain("brings it back", deleted.Detail);
+            var manifest = PlcBackupStore.ReadManifest(deleted.BackupPath!);
+            Assert.Equal("Folder", manifest.Kind);
+            var child = Assert.Single(manifest.ChildNativeFiles!);
+            Assert.EndsWith("FB_Inner.TcPOU", child.File);
+            Assert.True(File.Exists(Path.Combine(deleted.BackupPath!, child.File)));
+
+            var plan = await session.RestorePlcObjectBackupAsync(deleted.BackupPath!, dryRun: true, "e2e", ct);
+            _output.WriteLine("restore plan: " + JsonSerializer.Serialize(plan));
+            Assert.Equal("refused", plan.Route);
+            Assert.Contains("folder", plan.Error);
         }
         catch
         {

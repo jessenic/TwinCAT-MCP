@@ -309,6 +309,21 @@ public static class PlcEditTransaction
         catch (ArgumentException) { return path; }
     }
 
+    // ---- rollback -----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether a write may have changed its part, so a rollback must look at it: it applied, it may have applied (the
+    /// read-back failed), or a dialog stopped it. A write refused before its setter ran (a conflict, a check) did not.
+    /// </summary>
+    public static bool WriteTouched(bool applied, bool mayHaveApplied, bool blocked) => applied || mayHaveApplied || blocked;
+
+    /// <summary>
+    /// Whether a rollback may write the text from before over the current text: only while the part holds what the
+    /// write left (<paramref name="left"/>). Other text was changed after the write by somebody else and is kept.
+    /// </summary>
+    public static bool MayRollBack(string? currentHash, string? left)
+        => currentHash is not null && left is not null && PlcWriteProtocol.HashMatches(left, currentHash);
+
     // ---- texts --------------------------------------------------------------------------------------------
 
     /// <summary>What persistence the verification caused, and what a rollback after it can undo.</summary>

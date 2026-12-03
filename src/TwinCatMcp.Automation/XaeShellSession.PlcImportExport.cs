@@ -542,7 +542,10 @@ public sealed partial class XaeShellSession
     private static string Backups(IReadOnlyList<PlcImportBackup> backups)
         => backups.Count == 0 ? "" : $" Backups: {string.Join(", ", backups.Select(b => b.BackupPath))}.";
 
-    /// <summary>Whether anything in the subtree of an object changed between two snapshots (paths, texts, GUIDs).</summary>
+    /// <summary>
+    /// Whether anything in the subtree of an object changed between two snapshots (paths, texts, GUIDs). Texts are
+    /// compared by their exact hash: the semantic fingerprint leaves out the CFC layout and the Ids, which are user data.
+    /// </summary>
     private static bool ChangedSubtree(PlcTreeSnapshot before, PlcTreeSnapshot after, string path)
     {
         var old = before.Subtree(path);
@@ -553,7 +556,7 @@ public sealed partial class XaeShellSession
         {
             if (after.Find(entry.RelativePath) is not { } current)
                 return true;
-            if (entry.Fingerprint != current.Fingerprint || !string.Equals(entry.DeclarationHash, current.DeclarationHash, StringComparison.OrdinalIgnoreCase) ||
+            if (PlcImportCheck.TextChanged(entry, current) ||
                 (entry.Guid is not null && current.Guid is not null && !PlcTreeChanges.SameGuid(entry.Guid, current.Guid)))
                 return true;
         }
@@ -567,6 +570,19 @@ public sealed partial class XaeShellSession
     /// </summary>
     private IReadOnlyList<PlcRestorePartResult> RestoreReplaced(object sysManager, PlcImportBackup backup, string safetyReason)
     {
+        // Everything the restore needs is checked before the object is deleted: the backup loads (every part file
+        // has its hash), its native file is there with its hash, and the route after the delete is the native import.
+        PlcBackup loaded;
+        try
+        {
+            loaded = BackupStore.Load(backup.BackupPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            return [new PlcRestorePartResult(backup.TreePath, "object", "NotRestored", $"the backup cannot be read ({ex.Message}); the object keeps what the import left")];
+        }
+        if (ReplacedRestoreRefusal(loaded) is { } refusal)
+            return [new PlcRestorePartResult(backup.TreePath, "object", "NotRestored", refusal + "; the object keeps what the import left")];
         try
         {
             if (TryLookupTreeItem(sysManager, backup.TreePath) is { } current)
@@ -576,7 +592,7 @@ public sealed partial class XaeShellSession
                 if (TryLookupTreeItem(sysManager, backup.TreePath) is not null)
                     return [new PlcRestorePartResult(backup.TreePath, "object", "NotRestored", "the replaced object could not be deleted before the restore")];
             }
-            var restored = RestoreCore(BackupStore.Load(backup.BackupPath), dryRun: false, safetyReason);
+            var restored = RestoreCore(loaded, dryRun: false, safetyReason);
             return restored.Parts.Count > 0 ? restored.Parts
                 : [new PlcRestorePartResult(backup.TreePath, "object", restored.Succeeded ? "Restored" : "Unknown", restored.Error)];
         }
@@ -585,6 +601,24 @@ public sealed partial class XaeShellSession
             var exists = TryLookupTreeItem(sysManager, backup.TreePath) is not null;
             return [new PlcRestorePartResult(backup.TreePath, "object", exists ? "Unknown" : "NotRestored", $"the restore failed: {UnwrapComMessage(ex)}")];
         }
+    }
+
+    /// <summary>
+    /// Why a replaced object could not be brought back from its backup once it is deleted, or null when it can: the
+    /// plan for the deleted object must be the native import, and the native file must still have its hash.
+    /// </summary>
+    internal static string? ReplacedRestoreRefusal(PlcBackup backup)
+    {
+        var manifest = backup.Manifest;
+        var gone = manifest.Parts.Select(p => new PlcPartState(p.TreePath, false, null, null, null)).ToList();
+        var plan = PlcRestorePlanner.Plan(manifest, gone, NativeImportRestoreProven);
+        if (plan.Route != "native-import")
+            return $"the backup could not recreate the object after a delete ({plan.Refusal})";
+        var native = manifest.NativeFile!;
+        var source = Path.Combine(backup.Folder, native.File);
+        if (!File.Exists(source) || !PlcWriteProtocol.HashMatches(native.Sha256, PlcBackupStore.FileHash(source)))
+            return $"the backup's native file '{native.File}' is missing or was changed after the backup";
+        return null;
     }
 
     // ---- native import --------------------------------------------------------------------------------------

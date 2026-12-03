@@ -544,7 +544,8 @@ public static class AutomationTools
         "verify=check runs CheckAllObjects before and after the writes, and verify=build builds after them; NewErrors lists the errors that are new and belong to the object " +
         "(its file, or its name in the message), OtherNewErrors the new errors elsewhere. CheckAllObjects does not save. A build SAVES the project first (measured), so with " +
         "verify=build the edited text reaches the disk even when it is rolled back afterwards; Persistence says what was saved. " +
-        "rollbackOnError (default true): when a write fails or NewErrors is not empty, both parts are written back; Rollback says Restored, NotRestored or Unknown per part. " +
+        "rollbackOnError (default true): when a write fails or NewErrors is not empty, every part the edit wrote is written back, but only while it still holds what the edit wrote; " +
+        "a part the edit did not write, or one changed in XAE after the write, is left as it is. Rollback says Restored, NotWritten, NotRestored or Unknown per part. " +
         "If a part cannot be restored, ObjectBlocked=true and every further write to the object in this session is refused until restore_plc_object_backup restores BackupPath " +
         "or read_plc_object_code reads the object again. save=true saves the project at the end as a reported step (Save). " +
         "Refused while XAE is logged in to the PLC. A dialog in XAE returns Blocked=true. dryRun=true runs the checks and returns both previews without writing. " +
@@ -675,8 +676,11 @@ public static class AutomationTools
 
     [McpServerTool, Description("Deletes a PLC object (POU/GVL/DUT/folder, with all its children) from the open project's tree. " +
         "Before the delete a backup is saved under %LOCALAPPDATA%\\TwinCatMcp\\plc-backup (BackupPath): the declaration and implementation of the object and of every " +
-        "child (actions, methods, properties, accessors, transitions) read from XAE, the object's native file, a PLCopen export and manifest.json. " +
-        "restore_plc_object_backup brings it back (dry run first). Parts lists what goes. Variables with %I/%Q addresses are listed in Warnings: their I/O links live in the " +
+        "child (actions, methods, properties, accessors, transitions) read from XAE, the object's native file, a PLCopen export and manifest.json. For a folder the backup " +
+        "holds the texts and the native files of the objects in it. Restorable says whether restore_plc_object_backup can recreate it (dry run first): only a POU, GVL or DUT " +
+        "that owns its native file can. A deleted folder or member (action, method, property, transition) is not recreated; its backup is for recreating it by hand. " +
+        "Items without text (visualizations, text lists) are listed in Warnings. A folder too large for a complete backup is refused. Parts lists what goes. " +
+        "Variables with %I/%Q addresses are listed in Warnings: their I/O links live in the " +
         "system project and may not survive a delete and restore. Pass expectedDeclarationHash / expectedImplementationHash from the read: if the object changed since, the result " +
         "is Conflict=true and nothing is deleted. Refused while XAE is logged in to the PLC. Run SaveProject afterwards. Not gated by the safety toggles — recorded to the audit log. " +
         "Pass dryRun=true to see what would be deleted, with the hashes, without deleting anything.")]
