@@ -71,6 +71,31 @@ public sealed class PlcProjectIndex : IDisposable
             .ToArray();
     }
 
+    /// <summary>Objects whose name or GUID equals <paramref name="nameOrGuid"/> (no substring matches).</summary>
+    public IReadOnlyList<PlcObjectSummary> FindExact(string nameOrGuid, PlcObjectKind? kind = null)
+    {
+        EnsureFresh();
+        var guid = NormalizeGuid(nameOrGuid);
+        return _byRelativePath.Values
+            .Where(o => kind is not { } k || o.Kind == k)
+            .Where(o => string.Equals(o.Name, nameOrGuid, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(NormalizeGuid(o.Guid), guid, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+    }
+
+    /// <summary>The objects that hold a member (action, method, property, accessor, transition) with this GUID, and the member.</summary>
+    public IReadOnlyList<(PlcObjectSummary Object, PlcMemberInfo Member)> FindMemberByGuid(string guid)
+    {
+        EnsureFresh();
+        var wanted = NormalizeGuid(guid.Trim());
+        if (wanted.Length == 0)
+            return [];
+        return _byRelativePath.Values
+            .SelectMany(o => (o.Members ?? []).Select(m => (Object: o, Member: m)))
+            .Where(p => p.Member.Guid is { } g && string.Equals(NormalizeGuid(g), wanted, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+    }
+
     public string ResolvePath(PlcObjectSummary summary) => Path.Combine(_projectRoot, summary.RelativePath);
 
     public void Invalidate() => _dirty = true;
@@ -145,12 +170,14 @@ public sealed class PlcProjectIndex : IDisposable
         {
             var doc = TcPlcObjectDocument.Load(fullPath);
             var relativePath = Path.GetRelativePath(_projectRoot, fullPath);
+            var members = doc.Members();
             summary = new PlcObjectSummary(
                 Name: doc.Name,
                 Kind: kind,
                 RelativePath: relativePath,
                 Guid: doc.Guid,
-                LastModifiedUtc: File.GetLastWriteTimeUtc(fullPath));
+                LastModifiedUtc: File.GetLastWriteTimeUtc(fullPath),
+                Members: members.Count > 0 ? members : null);
             return true;
         }
         catch

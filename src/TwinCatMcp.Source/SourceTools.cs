@@ -22,11 +22,14 @@ namespace TwinCatMcp.Source;
 public static class SourceTools
 {
     [McpServerTool, Description("Lists POUs/GVLs/DUTs in the configured PLC project, optionally filtered by a name substring and/or object kind (Pou, Gvl, Dut). " +
+        "Each POU lists its Members (actions, methods, properties with Get and Set, transitions) with kind, GUID and language; the file tools address a member as Object.Member, " +
+        "for example FB_Sample.M_Calc or FB_Sample.P_Value.Get. " +
         "The index follows the solution opened via OpenXaeProject (else the server's working directory); while an XAE session is open, on-disk files can lag the IDE's unsaved state — prefer GetProjectTree there.")]
     public static string ListPlcObjects(
         PlcProjectIndex index,
-        [Description("Case-insensitive substring to match against object names. Omit to list everything.")] string? namePattern = null,
-        [Description("Restrict to one kind: Pou, Gvl, or Dut. Omit to include all kinds.")] string? kind = null)
+        [Description("Case-insensitive substring to match against object names and member addresses (FB_Sample.M_Calc). Omit to list everything.")] string? namePattern = null,
+        [Description("Restrict to one kind: Pou, Gvl, or Dut. Omit to include all kinds.")] string? kind = null,
+        [Description("List each POU's members. Default true.")] bool includeMembers = true)
     {
         var parsedKind = ParseKind(kind);
         IEnumerable<PlcObjectSummary> objects = index.All();
@@ -34,12 +37,17 @@ public static class SourceTools
         if (parsedKind is { } k)
             objects = objects.Where(o => o.Kind == k);
         if (!string.IsNullOrWhiteSpace(namePattern))
-            objects = objects.Where(o => o.Name.Contains(namePattern, StringComparison.OrdinalIgnoreCase));
+            objects = objects.Where(o => o.Name.Contains(namePattern, StringComparison.OrdinalIgnoreCase)
+                || (o.Members ?? []).Any(m => $"{o.Name}.{m.Name}".Contains(namePattern, StringComparison.OrdinalIgnoreCase)));
+        if (!includeMembers)
+            objects = objects.Select(o => o with { Members = null });
 
         return Serialize(objects.OrderBy(o => o.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
-    [McpServerTool, Description("Reads the full declaration (and, for POUs, implementation) source text of a PLC object, identified by name or GUID, from its file on disk. " +
+    [McpServerTool, Description("Reads the full declaration (and, for POUs, implementation) source text of a PLC object or of one of its members, identified by name or GUID, from its file on disk. " +
+        "A member is addressed as Object.Member: FB_Sample.ActStart (action), FB_Sample.M_Calc (method), FB_Sample.P_Value.Get (property accessor), PRG_Seq.T_Done (SFC transition); " +
+        "a member's GUID works too. An object read lists its Members. FileSha256 is the SHA-256 of the file as read: pass it as expectedFileSha256 to write_pou_declaration or write_pou_implementation. " +
         "For FBD, LD, SFC and CFC bodies, ImplementationLanguage names the language and ImplementationView renders the logic as ST-like text " +
         "(networks as statements, S=/R= for set/reset coils, NOT for negated inputs, outputs and coils, CFC as statements in execution order); pass includeGraphicalXml=true for the stored XML. " +
         "A value the view does not show is listed in a closing (* NOT RENDERED: ... *) line with its field and network, and NotRenderedCount counts them; " +
@@ -63,20 +71,24 @@ public static class SourceTools
         [Description("Return ImplementationView for graphical bodies. Default true.")] bool includeView = true,
         [Description("Return whole-body graphical XML inline even when it is longer than the inline limit (50,000 characters). Default false: Notice then says how to read it by network or as a file.")] bool inlineLargeBody = false)
     {
-        var summary = ResolveSingle(index, nameOrGuid, ParseKind(kind));
+        var target = PlcTarget.Resolve(index, nameOrGuid, ParseKind(kind));
+        var summary = target.Object;
         var doc = TcPlcObjectDocument.Load(index.ResolvePath(summary));
-        var graphical = doc.GetGraphicalImplementationXml();
-        var shaped = PlcCodeOutput.Shape(doc.Name, doc.GetDeclarationText(), graphical ?? doc.GetImplementationText(),
+        var member = target.MemberPath;
+        var graphical = doc.GetGraphicalImplementationXml(member);
+        var declaration = target.IsMember ? doc.TryGetDeclarationText(member) : doc.GetDeclarationText();
+        var shaped = PlcCodeOutput.Shape(target.Address, declaration, graphical ?? doc.GetImplementationText(member),
             new CodeReadOptions(includeGraphicalXml, minifyGraphicalXml, network, listNetworks, toFile, outputDirectory, includeView, inlineLargeBody));
+        var members = target.IsMember ? null : doc.Members();
 
         var source = new PlcObjectSource(
-            Name: doc.Name,
+            Name: target.Address,
             Kind: doc.Kind,
             RelativePath: summary.RelativePath,
-            Guid: doc.Guid,
+            Guid: target.Member is { } m ? m.Guid ?? "" : doc.Guid,
             Declaration: shaped.Declaration,
             Implementation: shaped.Implementation,
-            ImplementationLanguage: graphical is null ? doc.GetImplementationLanguage() : GraphicalCodeRenderer.LanguageOf(graphical),
+            ImplementationLanguage: graphical is null ? doc.GetImplementationLanguage(member) : GraphicalCodeRenderer.LanguageOf(graphical),
             ImplementationView: shaped.ImplementationView,
             Networks: shaped.Networks,
             Network: shaped.Network,
@@ -85,12 +97,18 @@ public static class SourceTools
             ImplementationLength: shaped.ImplementationLength,
             NotRenderedCount: shaped.NotRenderedCount,
             Body: shaped.Body,
-            Notice: shaped.Notice);
+            Notice: shaped.Notice,
+            Member: target.Member?.Name,
+            MemberKind: target.Member?.Kind,
+            Members: members is { Count: > 0 } ? members : null,
+            FileSha256: doc.FileSha256);
 
         return Serialize(source);
     }
 
     [McpServerTool, Description("Searches declaration and implementation source text across the project for a substring (or, optionally, a .NET regular expression) and returns matching lines with context. " +
+        "Members are searched too (actions, methods, property accessors, transitions); a hit in a member has Name Object.Member and MemberKind. " +
+        "FBD, LD, SFC and CFC bodies are searched in their rendered view (Region ImplementationView). " +
         "Searches the files on disk — while an XAE session is open, results can lag the IDE's unsaved state.")]
     public static string SearchPlcSource(
         PlcProjectIndex index,
@@ -118,51 +136,85 @@ public static class SourceTools
             try { doc = TcPlcObjectDocument.Load(index.ResolvePath(summary)); }
             catch { continue; } // skip files that fail to parse rather than aborting the whole search
 
-            CollectHits(hits, summary, "Declaration", doc.GetDeclarationText(), matcher, maxResults);
-            if (doc.GetImplementationText() is { } implementation)
-                CollectHits(hits, summary, "Implementation", implementation, matcher, maxResults);
-            else if (GraphicalCodeRenderer.Render(doc.GetGraphicalImplementationXml()) is { } view)
-                // FBD/LD/SFC/CFC: search the rendered logic, so variables used in diagrams are found too.
-                CollectHits(hits, summary, "ImplementationView", view, matcher, maxResults);
+            SearchElement(hits, summary, doc, [], doc.Name, null, matcher, maxResults);
+            IReadOnlyList<PlcMemberInfo> members;
+            try { members = doc.Members(); }
+            catch (InvalidDataException) { continue; }
+            foreach (var member in members)
+            {
+                if (hits.Count >= maxResults)
+                    break;
+                SearchElement(hits, summary, doc, member.Name.Split('.'), $"{doc.Name}.{member.Name}", member.Kind, matcher, maxResults);
+            }
         }
 
         return Serialize(hits);
     }
 
-    [McpServerTool, Description("Replaces the declaration block (the VAR.../END_VAR or TYPE.../END_TYPE text) of a PLC object by editing its file on disk. " +
-        "While a project is open in XAE prefer write_plc_object_declaration; if this tool is used then, every XAE document of the file is closed first (unsaved edits saved) " +
-        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). After the write the file is read again: Verified=true means it holds the new text, " +
-        "otherwise Error says what it holds. The write is not known to the XAE session, so save_project and build_project do not re-check it. " +
-        "Gated by the safety policy — pass dryRun=true to preview the change without writing it.")]
+    private static void SearchElement(List<SearchHit> hits, PlcObjectSummary summary, TcPlcObjectDocument doc, IReadOnlyList<string> member,
+        string address, string? memberKind, Func<string, bool> matcher, int maxResults)
+    {
+        try
+        {
+            if (doc.TryGetDeclarationText(member) is { } declaration)
+                CollectHits(hits, summary, address, memberKind, "Declaration", declaration, matcher, maxResults);
+            if (doc.GetImplementationText(member) is { } implementation)
+                CollectHits(hits, summary, address, memberKind, "Implementation", implementation, matcher, maxResults);
+            else if (GraphicalCodeRenderer.Render(doc.GetGraphicalImplementationXml(member)) is { } view)
+                // FBD/LD/SFC/CFC: search the rendered logic, so variables used in diagrams are found too.
+                CollectHits(hits, summary, address, memberKind, "ImplementationView", view, matcher, maxResults);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or System.Xml.XmlException or FormatException or InvalidOperationException)
+        {
+            // A body the renderer cannot read is skipped rather than aborting the whole search.
+        }
+    }
+
+    private const string WriteProtocol =
+        "A member is addressed as Object.Member (FB_Sample.M_Calc, FB_Sample.ActStart, FB_Sample.P_Value.Get, an SFC transition PRG_Seq.T_Done) or by its GUID. " +
+        "Stale check: pass expectedFileSha256 (FileSha256 from read_pou_source); a file that changed since is not written and the result has Conflict=true and CurrentFileSha256. " +
+        "Without it, the file's hash at the start of the call is the reference: a file that changes before the replace (for example when closing an XAE tab saves unsaved edits) is a Conflict too. " +
+        "Only the one element changes in the file; the byte order mark, line ends, character references and the other members keep their exact bytes. " +
+        "This file-based tool is for headless use (no IDE has the solution open). While an XAE session has the solution open, use write_plc_object_declaration / write_plc_object_implementation; " +
+        "if this tool is used then, every XAE document of the file is closed first (a tab with unsaved edits is saved, which makes the call a Conflict). " +
+        "After the write the file is read again: Verified=true means it holds the new text, otherwise Error says what it holds. " +
+        "The write is not known to the XAE session, so save_project and build_project do not re-check it. Gated by the safety policy; dryRun=true previews the change without writing it.";
+
+    [McpServerTool, Description("Replaces the declaration block (the VAR.../END_VAR or TYPE.../END_TYPE text) of a PLC object or member by editing its file on disk. " + WriteProtocol)]
     public static Task<string> WritePouDeclaration(
         PlcProjectIndex index,
         SafetyGate safety,
         IOpenDocumentCloser openDocuments,
-        [Description("The object's name or GUID.")] string nameOrGuid,
+        [Description("The object's name or GUID, or a member as Object.Member (FB_Sample.M_Calc).")] string nameOrGuid,
         [Description("The complete new declaration text to write, replacing the existing block verbatim. Give this or newDeclarationTextFile.")] string? newDeclarationText = null,
         [Description("Disambiguation hint: Pou, Gvl, or Dut.")] string? kind = null,
         [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
         [Description("Absolute local path of a .txt, .st or .xml file (UTF-8) holding the new declaration, instead of newDeclarationText. The file is only read.")] string? newDeclarationTextFile = null,
+        [Description("FileSha256 from read_pou_source. When the file changed since, nothing is written and the result has Conflict=true.")] string? expectedFileSha256 = null,
         CancellationToken cancellationToken = default)
         => ApplyEdit(index, safety, openDocuments, nameOrGuid, ParseKind(kind), DeclarationEditor.Region.Declaration,
-            ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile)), dryRun, cancellationToken);
+            ToolFilePaths.TextOrFile(newDeclarationText, newDeclarationTextFile, nameof(newDeclarationText), nameof(newDeclarationTextFile)), dryRun,
+            expectedFileSha256, allowRemoval: null, cancellationToken);
 
-    [McpServerTool, Description("Replaces the implementation body (the executable ST code) of a POU by editing its file on disk. GVLs and DUTs have no implementation and will be rejected. " +
-        "While a project is open in XAE prefer write_plc_object_implementation; if this tool is used then, every XAE document of the file is closed first (unsaved edits saved) " +
-        "so the IDE loads the new text. This file-based tool is meant for headless use (no IDE running). After the write the file is read again: Verified=true means it holds the new text, " +
-        "otherwise Error says what it holds. The write is not known to the XAE session, so save_project and build_project do not re-check it. " +
-        "Gated by the safety policy — pass dryRun=true to preview the change without writing it.")]
+    [McpServerTool, Description("Replaces the implementation body of a POU or member by editing its file on disk. GVLs, DUTs and properties have no implementation and are rejected (write a property's Get or Set). " +
+        "An ST body takes ST text. An FBD, LD, CFC or SFC body takes XML with the same root (NWL, CFC or SFC) as read_pou_source returns it with includeGraphicalXml=true; ST never replaces a diagram. " +
+        "A graphical body is checked like write_plc_object_implementation: the format rules (only a violation the edit introduces is refused), the server's repairs (listed in Repairs), " +
+        "and the removal guard: a body that drops a network, box, operand, box input, flag, CFC element or connection is refused unless allowRemoval equals RemovalCount from a dry run. " +
+        "An SFC body may change only attribute values of the stored chart. The new body replaces the old one in the file text; everything outside it keeps its bytes. " + WriteProtocol)]
     public static Task<string> WritePouImplementation(
         PlcProjectIndex index,
         SafetyGate safety,
         IOpenDocumentCloser openDocuments,
-        [Description("The POU's name or GUID.")] string nameOrGuid,
-        [Description("The complete new implementation source text to write, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
+        [Description("The POU's name or GUID, or a member as Object.Member (FB_Sample.ActStart, FB_Sample.P_Value.Get).")] string nameOrGuid,
+        [Description("The complete new implementation to write, replacing the existing body: ST text, or the body XML for FBD/LD/CFC/SFC. Give this or newImplementationTextFile.")] string? newImplementationText = null,
         [Description("If true, compute and return the change without writing it. Default false.")] bool dryRun = false,
         [Description("Absolute local path of a .st, .txt or .xml file (UTF-8) holding the new implementation, instead of newImplementationText. The file is only read.")] string? newImplementationTextFile = null,
+        [Description("FileSha256 from read_pou_source. When the file changed since, nothing is written and the result has Conflict=true.")] string? expectedFileSha256 = null,
+        [Description("FBD/LD/CFC: the number of removals the write may make, as RemovalCount from a dry run. Omit when nothing is to be removed.")] int? allowRemoval = null,
         CancellationToken cancellationToken = default)
         => ApplyEdit(index, safety, openDocuments, nameOrGuid, PlcObjectKind.Pou, DeclarationEditor.Region.Implementation,
-            ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile)), dryRun, cancellationToken);
+            ToolFilePaths.TextOrFile(newImplementationText, newImplementationTextFile, nameof(newImplementationText), nameof(newImplementationTextFile)), dryRun,
+            expectedFileSha256, allowRemoval, cancellationToken);
 
     [McpServerTool, Description("Returns the project's POU/GVL/DUT objects grouped by folder, mirroring the on-disk layout of the PLC project tree. " +
         "While an XAE session is open, prefer GetProjectTree — it reflects the IDE's live tree, including unsaved structural changes.")]
@@ -183,7 +235,12 @@ public static class SourceTools
         return Serialize(tree);
     }
 
-    private static async Task<string> ApplyEdit(
+    /// <summary>
+    /// The file write protocol: resolve the object or member, load the file and take its hash, check the expected
+    /// hash, plan and validate the change on the loaded text, close the file's XAE documents, check that the file is
+    /// still the one loaded, replace it (the hash is checked once more just before), read it back.
+    /// </summary>
+    public static async Task<EditResult> WriteAsync(
         PlcProjectIndex index,
         SafetyGate safety,
         IOpenDocumentCloser openDocuments,
@@ -192,56 +249,108 @@ public static class SourceTools
         DeclarationEditor.Region region,
         string newText,
         bool dryRun,
+        string? expectedFileSha256,
+        int? allowRemoval,
         CancellationToken cancellationToken)
     {
-        var summary = ResolveSingle(index, nameOrGuid, kindHint);
-        var decision = safety.CheckSourceEdit(summary.RelativePath);
+        var target = PlcTarget.Resolve(index, nameOrGuid, kindHint);
+        var relativePath = target.Object.RelativePath;
+        var decision = safety.CheckSourceEdit(target.IsMember ? $"{relativePath} ({target.Address})" : relativePath);
 
         if (!decision.IsAllowed)
-        {
-            return Serialize(new EditResult(Changed: false, Applied: false, summary.RelativePath, DiffPreview: null,
-                Warnings: [decision.Reason]));
-        }
+            return new EditResult(Changed: false, Applied: false, relativePath, DiffPreview: null, Warnings: [decision.Reason], Target: target.Address);
 
-        var path = index.ResolvePath(summary);
-        // Close the file's XAE tab first (saving its edits), so the IDE reloads the file instead of keeping the
-        // old text; then read the file, which now includes those edits.
-        var closed = dryRun ? null : await openDocuments.CloseIfOpenAsync(path, cancellationToken);
+        var path = index.ResolvePath(target.Object);
         var doc = TcPlcObjectDocument.Load(path);
+        var loaded = doc.FileSha256;
+        var expected = string.IsNullOrWhiteSpace(expectedFileSha256) ? null : expectedFileSha256.Trim();
 
-        var result = DeclarationEditor.Plan(doc, region, newText, dryRun, apply: d =>
-        {
-            if (region == DeclarationEditor.Region.Declaration) d.SetDeclarationText(newText);
-            else d.SetImplementationText(newText);
-            d.Save();
-        });
+        if (expected is not null && !string.Equals(expected, loaded, StringComparison.OrdinalIgnoreCase))
+            return Conflict($"'{relativePath}' changed since it was read (expected SHA-256 {Short(expected)}, now {Short(loaded)}). " +
+                            "Nothing was written. Read the object again and redo the edit on the current text.", loaded, []);
 
-        if (result.Applied)
+        var plan = PlcFileEdit.Plan(doc, target, region, newText, allowRemoval);
+        var warnings = new List<string>(plan.Warnings);
+
+        if (plan.Refusal is not null)
+            return new EditResult(Changed: false, Applied: false, relativePath, DiffPreview: null, [.. warnings, decision.Reason], Error: plan.Refusal,
+                Target: target.Address, FileSha256Before: loaded, Repairs: plan.Repairs, Removals: plan.Removals, RemovalCount: plan.RemovalCount);
+        if (plan.Unchanged)
+            return new EditResult(Changed: false, Applied: false, relativePath, DiffPreview: null, [.. warnings, decision.Reason],
+                Target: target.Address, FileSha256Before: loaded, FileSha256After: loaded, Repairs: plan.Repairs);
+
+        // The change is made in memory first: text the file cannot store is refused before XAE is touched.
+        plan.Apply!(doc);
+        var after = TcPlcObjectDocument.Sha256(doc.RenderBytes());
+
+        if (dryRun)
         {
-            index.Invalidate();
-            // Read the file again: the write is only reported as verified when the file holds the new text (an
-            // IDE that still had the file open can write its own copy back over it).
-            var check = VerifySaved(path, region, newText);
-            result = result with
-            {
-                Verified = check.Matches,
-                Error = check.Matches ? null
-                    : $"The file was written, but reading it back shows that {check.Detail}. If the project is open in XAE, the IDE may have written its own copy; " +
-                      "read the object and write again (with XAE open, use write_plc_object_declaration / write_plc_object_implementation).",
-            };
+            warnings.Add("Dry run: nothing was written. If the file is open in XAE, the real run closes its documents first; " +
+                         "when that saves unsaved edits, the file changes and the write is refused as a Conflict.");
+            return new EditResult(Changed: true, Applied: false, relativePath, plan.Diff, [.. warnings, decision.Reason], Target: target.Address,
+                FileSha256Before: loaded, FileSha256After: after, Repairs: plan.Repairs, Removals: plan.Removals, RemovalCount: plan.RemovalCount);
         }
 
-        return Serialize(result with { Warnings = [.. result.Warnings, decision.Reason, .. closed is null ? Array.Empty<string>() : [closed]] });
+        // Close every XAE document of the file, so the IDE does not keep the old text and write it back later. Not
+        // cancellable once started: a close that saves a tab must finish and be accounted for.
+        var closed = await openDocuments.CloseIfOpenAsync(path, CancellationToken.None);
+        var notes = closed is null ? new List<string>() : [closed];
+        var now = TcPlcObjectDocument.HashFile(path);
+        if (!string.Equals(now, loaded, StringComparison.OrdinalIgnoreCase))
+            return Conflict(closed is not null
+                ? $"Closing '{Path.GetFileName(path)}' in XAE saved changes that were not on disk yet (now {Short(now)}). Nothing was written. " +
+                  "Read the object again and redo the edit on top of that version."
+                : $"'{relativePath}' changed on disk during the call (now {Short(now)}). Nothing was written. Read the object again and redo the edit.", now, notes);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            doc.Save(expectedFileSha256: loaded);
+        }
+        catch (PlcFileChangedException ex)
+        {
+            return Conflict($"'{relativePath}' changed on disk just before the replace (now {Short(ex.CurrentSha256)}). Nothing was written. " +
+                            "Read the object again and redo the edit.", ex.CurrentSha256, notes);
+        }
+
+        // From here on the write has happened: it is reported, never turned into a cancellation.
+        index.Invalidate();
+        // Read the file again: the write is only reported as verified when the file holds the new text (an IDE that
+        // still had the file open can write its own copy back over it).
+        var check = VerifySaved(path, region, plan.Written, target.MemberPath);
+        string? stored = null;
+        try { stored = TcPlcObjectDocument.HashFile(path); }
+        catch (IOException) { }
+        return new EditResult(Changed: true, Applied: true, relativePath, plan.Diff, [.. warnings, decision.Reason, .. notes],
+            Verified: check.Matches,
+            Error: check.Matches ? null
+                : $"The file was written, but reading it back shows that {check.Detail}. If the project is open in XAE, the IDE may have written its own copy; " +
+                  "read the object and write again (with XAE open, use write_plc_object_declaration / write_plc_object_implementation).",
+            Target: target.Address, FileSha256Before: loaded, FileSha256After: stored ?? after,
+            Repairs: plan.Repairs, Removals: plan.Removals, RemovalCount: plan.RemovalCount);
+
+        EditResult Conflict(string message, string current, IReadOnlyList<string> extra)
+            => new(Changed: false, Applied: false, relativePath, DiffPreview: null, [.. extra, decision.Reason], Error: message,
+                Target: target.Address, FileSha256Before: loaded, Conflict: true, CurrentFileSha256: current);
     }
 
-    /// <summary>Compares a region of the saved file with the text that was written into it.</summary>
-    public static PlcTextCheck VerifySaved(string path, DeclarationEditor.Region region, string written)
+    private static async Task<string> ApplyEdit(PlcProjectIndex index, SafetyGate safety, IOpenDocumentCloser openDocuments, string nameOrGuid,
+        PlcObjectKind? kindHint, DeclarationEditor.Region region, string newText, bool dryRun, string? expectedFileSha256, int? allowRemoval,
+        CancellationToken cancellationToken)
+        => Serialize(await WriteAsync(index, safety, openDocuments, nameOrGuid, kindHint, region, newText, dryRun, expectedFileSha256, allowRemoval, cancellationToken));
+
+    private static string Short(string hash) => hash.Length > 12 ? hash[..12] : hash;
+
+    /// <summary>Compares a region of the saved file (of the object, or of the member at <paramref name="memberPath"/>) with the text that was written into it.</summary>
+    public static PlcTextCheck VerifySaved(string path, DeclarationEditor.Region region, string written, IReadOnlyList<string>? memberPath = null)
     {
         string? stored;
         try
         {
             var saved = TcPlcObjectDocument.Load(path);
-            stored = region == DeclarationEditor.Region.Declaration ? saved.GetDeclarationText() : saved.GetImplementationText();
+            stored = region == DeclarationEditor.Region.Declaration
+                ? saved.GetDeclarationText(memberPath)
+                : saved.GetGraphicalImplementationXml(memberPath) ?? saved.GetImplementationText(memberPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException or FormatException)
         {
@@ -250,27 +359,15 @@ public static class SourceTools
         return PlcCodeComparison.Check(written, stored);
     }
 
-    private static void CollectHits(List<SearchHit> hits, PlcObjectSummary summary, string region, string text, Func<string, bool> matcher, int maxResults)
+    private static void CollectHits(List<SearchHit> hits, PlcObjectSummary summary, string address, string? memberKind, string region, string text,
+        Func<string, bool> matcher, int maxResults)
     {
         var lines = text.Replace("\r\n", "\n").Split('\n');
         for (var i = 0; i < lines.Length && hits.Count < maxResults; i++)
         {
             if (matcher(lines[i]))
-                hits.Add(new SearchHit(summary.Name, summary.Kind, summary.RelativePath, region, i + 1, lines[i].Trim()));
+                hits.Add(new SearchHit(address, summary.Kind, summary.RelativePath, region, i + 1, lines[i].Trim(), memberKind));
         }
-    }
-
-    private static PlcObjectSummary ResolveSingle(PlcProjectIndex index, string nameOrGuid, PlcObjectKind? kind)
-    {
-        var matches = index.Find(nameOrGuid, kind);
-        return matches.Count switch
-        {
-            0 => throw new InvalidOperationException($"No PLC object found matching '{nameOrGuid}'" + (kind is { } k ? $" of kind {k}" : "") + "."),
-            1 => matches[0],
-            _ => throw new InvalidOperationException(
-                $"'{nameOrGuid}' matches {matches.Count} objects ({string.Join(", ", matches.Select(m => $"{m.Name} [{m.Kind}] at {m.RelativePath}"))}). " +
-                "Narrow the search with an exact name, a GUID, or a 'kind' hint."),
-        };
     }
 
     private static PlcObjectKind? ParseKind(string? kind) =>

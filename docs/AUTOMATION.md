@@ -66,6 +66,14 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
   SFC an outline of steps, transitions and jumps. CFC pins that use the block's default
   names are not stored in the project and are shown as `in1`/`out1`. `search_plc_source`
   also searches these views.
+- **Members in the file tools**: `list_plc_objects` lists each POU's `Members` (actions,
+  methods, properties with `Get` and `Set`, transitions) with kind, GUID and language.
+  `read_pou_source`, `write_pou_declaration` and `write_pou_implementation` address a member
+  as `Object.Member`: `FB_Sample.ActStart`, `FB_Sample.M_Calc`, `FB_Sample.P_Value.Get`,
+  `PRG_Seq.T_Done`, or by the member's GUID. Names are not case-sensitive. A graphical member
+  body is rendered like an object body. `search_plc_source` searches every member's
+  declaration and body (graphical ones in their view); a hit in a member has `Name`
+  `Object.Member` and `MemberKind`.
 - **Edit**: read with `includeGraphicalXml=true`, edit the XML, and write it back with
   `write_plc_object_implementation`, or change one FBD/LD network with
   `edit_plc_object_network` (see below). Only the same storage format is accepted (FBD and LD
@@ -218,7 +226,15 @@ not a removal. `Removals` names what would go, by
 network and operand name, and `RemovalCount` is the number to pass as `allowRemoval` when
 the removal is intended; a dry run reports both. A network deleted with
 `edit_plc_object_network` `operation=delete` is the requested removal and needs no
-`allowRemoval`. The file-based `write_pou_implementation` takes ST bodies only.
+`allowRemoval`.
+
+The file-based `write_pou_implementation` takes graphical bodies too, of objects and of
+members, with the same checks: the format rules (differential), the repairs, the removal
+guard with `allowRemoval`, and the SFC rule. The new body takes the place of the old one in
+the file text; every byte outside it stays as it was. When a minified body or network is
+written, elements without line breaks get them (as for the IDE write). Whether XAE treats a
+minified body loaded from a file the same way it treats one set through the Automation
+Interface was not probed.
 
 Edit XML that XAE produced rather than composing boxes from nothing; use PLCopen import for
 new objects, not to replace an existing diagram.
@@ -338,6 +354,14 @@ with unsaved edits. The tools therefore work like this:
   declaration or body is read as all its CDATA and text parts together; text that contains
   `]]>` is written as two CDATA sections. The file is written to a temporary file in the
   same folder, which then replaces it, and is read back.
+- Stale-file check of the file tools: `read_pou_source` returns `FileSha256`, the SHA-256
+  of the file as read. Pass it to `write_pou_declaration` / `write_pou_implementation` as
+  `expectedFileSha256`. If the file changed since, nothing is written, XAE is not touched,
+  and the result has `Conflict=true`, `CurrentFileSha256` and `Error`. Without it, the hash
+  taken when the call loads the file is the reference: the file is hashed again after the
+  XAE documents were closed and once more just before the replace, and a change at either
+  point is a `Conflict`. Every write result has `FileSha256Before` and `FileSha256After`
+  (a dry run gives the hash the file would have).
 - A modal dialog that XAE shows during a create or write is returned as an error with its
   title; the server never answers dialogs.
 
@@ -813,12 +837,29 @@ When a result has `Blocked`, give the user the dialog's title and text and retry
 
 ### Disk writes and open editor tabs
 
-XAE offers to reload a file changed on disk only while it is open in a tab, and an open
-tab would write its old text back on the next save. Before `write_pou_declaration`,
-`write_pou_implementation` or a file-mode `set_visualization_properties` writes a file,
-the server closes that file's tab in the attached XAE. A tab with unsaved edits is saved
-first, so the change applies on top of them. The result says when a tab was closed.
-Without an attached XAE nothing happens.
+While a session has the solution open in XAE, use the IDE tools (`read_plc_object_code`,
+`write_plc_object_declaration`, `write_plc_object_implementation`,
+`edit_plc_object_network`). XAE keeps the project in memory: a file read can lag its
+unsaved state, and a file write is not part of what the session checks on save and build.
+The file tools (`read_pou_source`, `write_pou_*`, `search_plc_source`) are for headless
+work, when no IDE has the solution open.
+
+What the file tools do about open tabs today: XAE offers to reload a file changed on disk
+only while it is open in a tab, and an open tab would write its old text back on the next
+save. Before `write_pou_declaration`, `write_pou_implementation` or a file-mode
+`set_visualization_properties` writes a file, the server closes every document of that
+file in the attached XAE: the editor tab and the hidden per-member documents that an
+Automation Interface write leaves open. A clean document is closed without saving; one
+with unsaved edits is saved first. The result says what was closed. Without an attached
+XAE nothing happens.
+
+For `write_pou_*` the change is planned and checked before any document is closed, so a
+refused write never touches XAE. When closing a document saved edits to the file, the file
+no longer matches what the call read: the write is refused with `Conflict=true` and the
+edits stay on disk. Read the object again and redo the change on top of them. A dry run
+closes nothing; it cannot tell whether a tab is open. Not handled: XAE with the project
+loaded and no document of the file open. XAE may then keep its in-memory copy and write it
+over the file on its next save (not probed). Close the solution, or use the IDE tools.
 
 ### Mixed solutions and source scope
 
@@ -856,6 +897,15 @@ These change what existing callers get:
   `(* meaning unverified *)` marker on edges.
 - A duplicate label and a jump without its label are refused; `LValue=false` on an output
   is no longer refused.
+- The file tools address members (`FB_Sample.M_Calc`). `list_plc_objects` returns `Members` per POU
+  (`includeMembers=false` leaves them out). `search_plc_source` also returns hits in
+  members, with `Name` `Object.Member`.
+- `write_pou_declaration` / `write_pou_implementation` plan the change before they close
+  XAE documents. When closing a document saved unsaved edits, the write is now refused as
+  a `Conflict` (before: the edits were saved and the write applied on top of them).
+- `write_pou_implementation` writes FBD, LD, CFC and SFC bodies (before: ST only).
+- `EditResult.RelativePath` is the file's path relative to the project root (before: the
+  object name).
 
 ## Results, dry runs and persistence
 

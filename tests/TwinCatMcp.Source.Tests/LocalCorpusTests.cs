@@ -75,6 +75,69 @@ public sealed class LocalCorpusTests(Xunit.Abstractions.ITestOutputHelper output
         var failures = problems.Where(p => !p.Contains(": note,")).ToList();
         Assert.True(failures.Count == 0, $"{checkedFiles} files, {bodies} graphical bodies:\n" + string.Join("\n", failures.Take(30)));
     }
+    /// <summary>
+    /// Every member of every POU is listed, read and rendered; writing a member's own text back plans no change, and
+    /// a changed ST member body (in memory, nothing is saved) changes only that element's bytes.
+    /// </summary>
+    [LocalCorpusFact]
+    public void Every_member_is_listed_read_and_written_in_place()
+    {
+        var root = Environment.GetEnvironmentVariable("TWINCAT_CORPUS_DIR")!;
+        var files = Directory.EnumerateFiles(root, "*.TcPOU", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}") && !f.Contains("worktrees"));
+        var failures = new List<string>();
+        var (members, graphical, written) = (0, 0, 0);
+        var summary = new Models.PlcObjectSummary("x", Models.PlcObjectKind.Pou, "x", "", DateTimeOffset.MinValue);
+        foreach (var file in files)
+        {
+            TcPlcObjectDocument doc;
+            try { doc = TcPlcObjectDocument.Load(file); }
+            catch (Exception ex) when (ex is System.Xml.XmlException or InvalidDataException) { continue; }
+            var original = doc.RenderBytes();
+            foreach (var member in doc.Members())
+            {
+                members++;
+                var path = member.Name.Split('.');
+                var target = new PlcTarget(summary with { Name = doc.Name }, path, $"{doc.Name}.{member.Name}", member);
+                try
+                {
+                    _ = doc.TryGetDeclarationText(path);
+                    if (doc.GetGraphicalImplementationXml(path) is { } xml)
+                    {
+                        graphical++;
+                        _ = GraphicalCodeRenderer.Render(xml);
+                        if (!PlcFileEdit.Plan(doc, target, DeclarationEditor.Region.Implementation, xml, null).Unchanged)
+                            failures.Add($"{file} {member.Name}: the stored body written back is not unchanged");
+                    }
+                    else if (doc.GetImplementationText(path) is { } st)
+                    {
+                        if (!PlcFileEdit.Plan(doc, target, DeclarationEditor.Region.Implementation, st, null).Unchanged)
+                            failures.Add($"{file} {member.Name}: the stored text written back is not unchanged");
+                        var copy = TcPlcObjectDocument.Load(file);
+                        copy.SetImplementationText(st + "\n// x", path);
+                        written++;
+                        foreach (var other in copy.Members().Where(m => m.Name != member.Name && !m.Name.StartsWith(member.Name + ".", StringComparison.Ordinal)))
+                        {
+                            var p = other.Name.Split('.');
+                            if (copy.GetImplementationText(p) != doc.GetImplementationText(p) || copy.GetGraphicalImplementationXml(p) != doc.GetGraphicalImplementationXml(p))
+                                failures.Add($"{file} {member.Name}: writing it changed {other.Name}");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Add($"{file} {member.Name}: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+            if (!original.AsSpan().SequenceEqual(doc.RenderBytes()))
+                failures.Add($"{file}: reading changed the document");
+        }
+
+        output.WriteLine($"{members} members, {graphical} graphical member bodies, {written} ST member writes checked.");
+        Assert.True(members > 0, "No members found.");
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(30)));
+    }
+
     /// <summary>Every graphical body of the corpus renders without an exception or a VIEW ERROR marker; prints what the views leave out.</summary>
     [LocalCorpusFact]
     public void Every_graphical_body_renders_without_error()
