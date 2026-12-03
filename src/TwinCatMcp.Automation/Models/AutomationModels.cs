@@ -139,16 +139,17 @@ public sealed record PlcRestorePartResult(string TreePath, string Aspect, string
 /// <summary>The verification step of edit_plc_object.</summary>
 /// <param name="Mode">"none", "check" or "build".</param>
 /// <param name="Ran">The check or build ran (it does not run after a failed write).</param>
-/// <param name="Passed">No new error belongs to the object. Null when it did not run.</param>
+/// <param name="Passed">No new error belongs to the object. Null when it did not run, or when the messages could not tell (see Note).</param>
 /// <param name="CompilerVerdict">check: CheckAllObjects' answer. build: the build succeeded.</param>
-/// <param name="Baseline">What the new errors are compared with: "a check before the write" or "the messages XAE showed before the write".</param>
+/// <param name="Baseline">What the new errors are compared with: "a check before the write".</param>
 /// <param name="NewErrors">Errors the check or build added that belong to the object (its file, or its name in the message).</param>
 /// <param name="OtherNewErrors">Errors the check or build added elsewhere (callers, other objects).</param>
 /// <param name="Saved">The verification saved the project (a build saves first).</param>
 /// <param name="Problems">Parts of the IDE's messages that could not be read.</param>
+/// <param name="PossiblyPreExistingErrors">Errors of the object that may be old, because the check before the write did not show all its messages in time. They do not start a rollback.</param>
 public sealed record PlcEditVerification(string Mode, bool Ran, bool? Passed, bool? CompilerVerdict, string? Baseline,
     IReadOnlyList<PlcIdeMessage> NewErrors, IReadOnlyList<PlcIdeMessage> OtherNewErrors, bool Saved, string? Note = null,
-    IReadOnlyList<string>? Problems = null);
+    IReadOnlyList<string>? Problems = null, IReadOnlyList<PlcIdeMessage>? PossiblyPreExistingErrors = null);
 
 /// <summary>Outcome of edit_plc_object.</summary>
 /// <param name="Applied">Something of the object changed and is still changed (false after a complete rollback).</param>

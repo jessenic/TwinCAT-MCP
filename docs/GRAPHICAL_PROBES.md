@@ -668,3 +668,31 @@ assignment), which `add_fb_call` writes when Q has no target. FBD and LD gave th
 | `Element_operations_write_build_and_export` | pass | pass |
 | `Negated_box_fed_input_by_build` | pass | pass |
 | `Unnamed_fb_output_by_build` | pass | pass |
+
+## 15. Compiler messages of a check and a build
+
+`PlcEditTransactionE2eTests` logs every message snapshot `edit_plc_object` reads (the moment, the Error List
+items, the panes and their error lines). The scratch project has PRG_Other with an old error (`bMissing`) and an
+edit of PRG_Edit that adds one. Seen on both builds, 64-bit shell for 4026 and 32-bit shell for 4024:
+
+| What | 4026 | 4024 |
+|---|---|---|
+| Error List of an automation-launched XAE | empty | empty |
+| Where the messages are | Build pane | Build pane |
+| Error line | `<file>(6) : error: C0046: Identifier 'bMissing' not defined` | `<file>(6) : error: Identifier 'bMissing' not defined` |
+| Object name or column in the line | no | no |
+| CheckAllObjects | appends to the Build pane, ends with `Compile complete -- 2 errors, 0 warnings` | same |
+| Build | clears the Build pane; `Build complete -- N errors, 0 warnings : No download possible` | same text, `no download possible!` |
+| Extra build line | `Error: <localized unspecified error> (Exception from HRESULT: 0x80004005 (E_FAIL))` | `Error: The operation could not be completed. <localized unspecified error>` |
+| Output of CheckAllObjects after the call returns | there at the first read | arrives 1 to 4 seconds later |
+| Same lines from a check and a build | yes | yes |
+
+The 4024 delay was the defect behind the failed check test: the baseline check read an empty pane and stopped
+after one second, so the old errors of PRG_Other showed up in the pane delta of the check after the write and
+were called new.
+
+**What the server does.** Both `verify=check` and `verify=build` compare with a CheckAllObjects run before the
+write. After each run the messages are read until a pane gained the summary line and at least as many error lines
+as it counts, and two reads agree (at most 30 seconds). A run the compiler failed is not complete without an
+error message. If the check before the write never completes, errors of the object go to
+`PossiblyPreExistingErrors` and do not start a rollback; `Passed` is then null and the edit is kept.

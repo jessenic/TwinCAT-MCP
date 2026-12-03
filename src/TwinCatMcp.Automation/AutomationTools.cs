@@ -551,8 +551,9 @@ public static class AutomationTools
         "Pass expectedDeclarationHash and expectedImplementationHash from the read. " +
         "Steps: both parts are checked first (hashes, format, rules, removals), so a refusal writes nothing; one backup holds the object and all its parts (BackupPath); " +
         "the declaration is written first, then the implementation, each through the verified write (read-back, file check, other members protected); both are read back. " +
-        "verify=check runs CheckAllObjects before and after the writes, and verify=build builds after them; NewErrors lists the errors that are new and belong to the object " +
-        "(its file, or its name in the message), OtherNewErrors the new errors elsewhere. CheckAllObjects does not save. A build SAVES the project first (measured), so with " +
+        "verify=check runs CheckAllObjects before and after the writes, and verify=build runs CheckAllObjects before them and builds after them; NewErrors lists the errors that are new and belong to the object " +
+        "(its file, or its name in the message), OtherNewErrors the new errors elsewhere. If the check before the write did not show all its messages in time, errors of the object " +
+        "that may be old go to PossiblyPreExistingErrors, Passed is null, nothing is rolled back for them and the edit is kept. CheckAllObjects does not save. A build SAVES the project first (measured), so with " +
         "verify=build the edited text reaches the disk even when it is rolled back afterwards; Persistence says what was saved. " +
         "rollbackOnError (default true): when a write fails or NewErrors is not empty, every part the edit wrote is written back, but only while it still holds what the edit wrote; " +
         "a part the edit did not write, or one changed in XAE after the write, is left as it is. Rollback says Restored, NotWritten, NotRestored or Unknown per part. " +
@@ -576,7 +577,7 @@ public static class AutomationTools
         [Description("DeclarationHash from the read. A different current hash is a conflict and nothing is written.")] string? expectedDeclarationHash = null,
         [Description("ImplementationHash (Body.BodyHash for a graphical body) from the read. A different current hash is a conflict and nothing is written.")] string? expectedImplementationHash = null,
         [Description("FBD/LD/CFC/SFC: the number of removals the implementation may make, as RemovalCount from a dry run. For sfcOperations it also confirms their removals (instead of confirmRemovals).")] int? allowRemoval = null,
-        [Description("none (default), check (CheckAllObjects before and after; does not save) or build (after the writes; saves the project first).")] string? verify = null,
+        [Description("none (default), check (CheckAllObjects before and after; does not save) or build (CheckAllObjects before, a build after the writes; the build saves the project first).")] string? verify = null,
         [Description("Write both parts back when a write fails or the verification finds new errors of the object. Default true.")] bool rollbackOnError = true,
         [Description("Save the project at the end (save_project) and report it in Save. Default false.")] bool save = false,
         [Description("Run the checks and return both previews without writing. Default false.")] bool dryRun = false,

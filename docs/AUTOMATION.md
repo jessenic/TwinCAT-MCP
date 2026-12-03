@@ -676,13 +676,20 @@ declaration of the same call; the operations are checked against that declaratio
    write of the single-part tools. If the declaration fails, the body is not written.
 4. Both parts are read back (`DeclarationHash`, `ImplementationHash`).
 5. `verify=check` runs CheckAllObjects before the writes (the baseline) and after them.
-   `verify=build` builds after the writes; its baseline is what XAE showed before.
+   `verify=build` runs CheckAllObjects before the writes (the baseline) and builds after
+   them. A check and a build give the same compiler lines (measured on 4024 and 4026).
    `Verification.NewErrors` lists the new errors that belong to the object: its file, or
    its name in the message. `OtherNewErrors` lists new errors elsewhere. Errors are
    compared without line numbers, because an edit moves them. Both the Error List and the
    output panes are read: the Error List of an XAE started by automation can stay empty.
    CheckAllObjects and the build write their compiler lines to the Build pane (measured on
-   4026, 64-bit shell).
+   4026 and 4024). On 4024 the lines arrive a few seconds after CheckAllObjects returns, so
+   the messages are read until the pane has the summary line and all the errors it counts
+   (at most 30 seconds). If the check before the write never shows them, errors of the
+   object go to `PossiblyPreExistingErrors` instead of `NewErrors`: they may be old, they do
+   not start a rollback, `Passed` is null and the edit is kept. If the run after the write
+   fails without showing its errors, `Passed` is null too. See section 15 of
+   `GRAPHICAL_PROBES.md`.
 6. With `rollbackOnError=true` (the default), a failed write or a new error of the object
    writes back every part the edit wrote, the implementation first, but only while the part
    still holds what the edit wrote. A part the edit did not write (`NotWritten`) or one changed

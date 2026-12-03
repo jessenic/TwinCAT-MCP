@@ -237,6 +237,80 @@ public static class PlcEditTransaction
     public static IReadOnlyList<PlcIdeMessage> StandingMessages(PlcIdeMessageSnapshot snapshot)
         => RunMessages(PlcIdeMessageSnapshot.Empty, snapshot);
 
+    private static readonly Regex Summary = new(@"^(Compile|Build) complete -- (\d+) errors?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Whether the messages of a run are all there. CheckAllObjects and a build end their output with a summary line
+    /// ("Compile complete -- 2 errors, 0 warnings", "Build complete -- ..."). On 4024 the Build pane gets the output of
+    /// CheckAllObjects one to four seconds after the call returned (measured); on 4026 it is there at once. A run is
+    /// complete when a pane gained a summary line and at least as many error lines as the summary counts. A run the
+    /// compiler failed is never complete without an error message. A run the compiler passed needs no summary.
+    /// </summary>
+    public static bool RunComplete(PlcIdeMessageSnapshot beforeRun, PlcIdeMessageSnapshot afterRun, bool? verdict)
+    {
+        var summary = false;
+        var reported = 0;
+        var lines = 0;
+        foreach (var (pane, text) in afterRun.Panes)
+        {
+            beforeRun.Panes.TryGetValue(pane, out var old);
+            var delta = PaneDelta(old, text);
+            foreach (var line in delta.Split('\n'))
+            {
+                var match = Summary.Match(line.Trim());
+                if (!match.Success)
+                    continue;
+                summary = true;
+                if (int.TryParse(match.Groups[2].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var count))
+                    reported = Math.Max(reported, count);
+            }
+            lines += ErrorLines(delta).Count;
+        }
+        var listed = afterRun.ErrorList.Count(e => e.Severity.Equals("Error", StringComparison.OrdinalIgnoreCase));
+        if (verdict == false && lines + listed == 0)
+            return false;
+        if (summary)
+            return lines >= reported || listed >= reported;
+        // No summary line: an Error List with errors (an interactive XAE fills it) or a passed run is enough.
+        return verdict == true || listed > 0;
+    }
+
+    /// <summary>
+    /// The result of a check or build: the new errors of the object, the others, and what could not be told apart.
+    /// When the check before the write did not show all its messages (<paramref name="baselineComplete"/> false), an
+    /// error of the object may be old: it goes to PossiblyPreExistingErrors and does not count as new, so it starts no
+    /// rollback. When the run itself did not show all its messages and the compiler failed, Passed is null unless an
+    /// error of the object was found.
+    /// </summary>
+    public static PlcEditVerification Assess(PlcVerifyMode mode, bool? verdict, string baselineKind, IReadOnlyList<PlcIdeMessage> baseline, bool baselineComplete,
+        IReadOnlyList<PlcIdeMessage> run, bool runComplete, IReadOnlyList<string> objectNames, string? objectFile, IReadOnlyList<string>? problems = null)
+    {
+        var name = mode.ToString().ToLowerInvariant();
+        var (mine, other) = NewErrors(baseline, run, objectNames, objectFile);
+        IReadOnlyList<PlcIdeMessage>? uncertain = null;
+        var notes = new List<string>();
+        if (!baselineComplete && (mine.Count > 0 || other.Count > 0))
+        {
+            notes.Add("The check before the write did not show all its messages in time, so errors listed here may be old. " +
+                      "Errors of the object are in PossiblyPreExistingErrors and do not start a rollback.");
+            if (mine.Count > 0)
+            {
+                uncertain = mine;
+                mine = [];
+            }
+        }
+        bool? passed = mine.Count > 0 ? false : uncertain is not null ? null : true;
+        if (!runComplete && verdict == false && mine.Count == 0)
+        {
+            passed = null;
+            notes.Add(run.Count == 0
+                ? $"The {name} reported errors, but XAE showed no messages to compare (the Error List of an automation-launched XAE can stay empty)."
+                : $"The {name} reported errors, but XAE did not show all its messages in time; errors of the object may be missing.");
+        }
+        return new PlcEditVerification(name, Ran: true, passed, verdict, baselineKind, mine, other, Saved: mode == PlcVerifyMode.Build,
+            notes.Count > 0 ? string.Join(" ", notes) : null, problems is { Count: > 0 } ? problems.Distinct().ToList() : null, uncertain);
+    }
+
     /// <summary>The key two messages are compared by: source, severity, text and file, without line and column numbers (an edit moves them).</summary>
     public static string Key(PlcIdeMessage message)
         => $"{message.Source}|{message.Severity.ToUpperInvariant()}|{Blanks.Replace(Position.Replace(message.Description, ""), " ").Trim()}|{message.File}";
