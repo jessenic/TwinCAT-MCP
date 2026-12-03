@@ -1,0 +1,313 @@
+<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0200">
+  <fileHeader companyName="vendor" productName="TwinCAT PLC Control" productVersion="3.5.21.61" creationDateTime="2026-01-01T00:00:00" />
+  <contentHeader name="Plc1" modificationDateTime="2026-01-01T00:00:00">
+    <coordinateInfo>
+      <fbd>
+        <scaling x="1" y="1" />
+      </fbd>
+      <ld>
+        <scaling x="1" y="1" />
+      </ld>
+      <sfc>
+        <scaling x="1" y="1" />
+      </sfc>
+    </coordinateInfo>
+    <addData>
+      <data name="http://www.3s-software.com/plcopenxml/projectinformation" handleUnknown="implementation">
+        <ProjectInformation />
+      </data>
+    </addData>
+  </contentHeader>
+  <types>
+    <dataTypes />
+    <pous>
+      <pou name="PRG_FixCfc" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="bA">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bB">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bC">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bD">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bOut1">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bOut2">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="bOut3">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="fbT">
+              <type>
+                <derived name="TON" />
+              </type>
+            </variable>
+            <variable name="tEt">
+              <type>
+                <TIME />
+              </type>
+            </variable>
+            <addData>
+              <data name="http://www.3s-software.com/plcopenxml/interfaceasplaintext" handleUnknown="implementation">
+                <InterfaceAsPlainText>
+                  <xhtml xmlns="http://www.w3.org/1999/xhtml">PROGRAM PRG_FixCfc
+VAR
+	bA: BOOL;
+	bB: BOOL;
+	bC: BOOL;
+	bD: BOOL;
+	bOut1: BOOL;
+	bOut2: BOOL;
+	bOut3: BOOL;
+	fbT: TON;
+	tEt: TIME;
+END_VAR
+</xhtml>
+                </InterfaceAsPlainText>
+              </data>
+            </addData>
+          </localVars>
+        </interface>
+        <body>
+          <ST>
+            <xhtml xmlns="http://www.w3.org/1999/xhtml" />
+          </ST>
+          <addData>
+            <data name="http://www.3s-software.com/plcopenxml/cfc" handleUnknown="implementation">
+              <CFC>
+                <comment localId="0" height="0" width="0">
+                  <position x="0" y="440" />
+                  <content>
+                    <xhtml xmlns="http://www.w3.org/1999/xhtml">a comment</xhtml>
+                  </content>
+                </comment>
+                <inVariable localId="1">
+                  <position x="0" y="360" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>bD</expression>
+                </inVariable>
+                <inVariable localId="2">
+                  <position x="0" y="240" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>bD</expression>
+                </inVariable>
+                <inVariable localId="3">
+                  <position x="0" y="160" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>T#1S</expression>
+                </inVariable>
+                <inVariable localId="4">
+                  <position x="0" y="120" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>bC</expression>
+                </inVariable>
+                <block localId="5" executionOrderId="1" typeName="TON" instanceName="fbT">
+                  <position x="100" y="120" />
+                  <inputVariables>
+                    <variable formalParameter="EN">
+                      <connectionPointIn>
+                        <relPosition x="0" y="0" />
+                      </connectionPointIn>
+                    </variable>
+                    <variable formalParameter="IN">
+                      <connectionPointIn>
+                        <relPosition x="0" y="1" />
+                      </connectionPointIn>
+                    </variable>
+                    <variable formalParameter="PT">
+                      <connectionPointIn>
+                        <relPosition x="0" y="2" />
+                      </connectionPointIn>
+                    </variable>
+                  </inputVariables>
+                  <inOutVariables />
+                  <outputVariables>
+                    <variable formalParameter="ENO">
+                      <connectionPointOut>
+                        <relPosition x="0" y="0" />
+                        <expression />
+                      </connectionPointOut>
+                    </variable>
+                    <variable formalParameter="Q">
+                      <connectionPointOut>
+                        <relPosition x="0" y="1" />
+                        <expression />
+                      </connectionPointOut>
+                    </variable>
+                    <variable formalParameter="ET">
+                      <connectionPointOut>
+                        <relPosition x="0" y="2" />
+                        <expression />
+                      </connectionPointOut>
+                    </variable>
+                  </outputVariables>
+                  <addData>
+                    <data name="http://www.3s-software.com/plcopenxml/cfccalltype" handleUnknown="implementation">
+                      <CallType xmlns="">functionblock</CallType>
+                    </data>
+                  </addData>
+                </block>
+                <inVariable localId="6">
+                  <position x="0" y="80" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>bB</expression>
+                </inVariable>
+                <inVariable localId="7">
+                  <position x="0" y="40" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>bB</expression>
+                </inVariable>
+                <inVariable localId="8">
+                  <position x="0" y="0" />
+                  <connectionPointOut>
+                    <expression />
+                  </connectionPointOut>
+                  <expression>bA</expression>
+                </inVariable>
+                <outVariable localId="9" executionOrderId="2">
+                  <position x="250" y="120" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                  </connectionPointIn>
+                  <expression>bOut3</expression>
+                </outVariable>
+                <block localId="10" executionOrderId="3" typeName="AND">
+                  <position x="100" y="0" />
+                  <inputVariables>
+                    <variable formalParameter="In1" negated="true">
+                      <connectionPointIn>
+                        <relPosition x="0" y="0" />
+                      </connectionPointIn>
+                    </variable>
+                    <variable formalParameter="In2">
+                      <connectionPointIn>
+                        <relPosition x="0" y="1" />
+                      </connectionPointIn>
+                    </variable>
+                  </inputVariables>
+                  <inOutVariables />
+                  <outputVariables>
+                    <variable formalParameter="Out1" negated="true">
+                      <connectionPointOut>
+                        <relPosition x="0" y="0" />
+                        <expression />
+                      </connectionPointOut>
+                    </variable>
+                  </outputVariables>
+                  <addData>
+                    <data name="http://www.3s-software.com/plcopenxml/cfccalltype" handleUnknown="implementation">
+                      <CallType xmlns="">none</CallType>
+                    </data>
+                  </addData>
+                </block>
+                <outVariable localId="11" executionOrderId="4" storage="set">
+                  <position x="250" y="0" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                  </connectionPointIn>
+                  <expression>bOut1</expression>
+                </outVariable>
+                <outVariable localId="12" executionOrderId="5" storage="reset">
+                  <position x="250" y="40" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                  </connectionPointIn>
+                  <expression>bOut2</expression>
+                </outVariable>
+                <outVariable localId="13" executionOrderId="6">
+                  <position x="250" y="160" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                  </connectionPointIn>
+                  <expression>tEt</expression>
+                </outVariable>
+                <jump localId="14" executionOrderId="7" label="lblCfc">
+                  <position x="100" y="240" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                  </connectionPointIn>
+                </jump>
+                <label localId="15" executionOrderId="8" label="lblCfc">
+                  <position x="0" y="320" />
+                </label>
+                <return localId="16" executionOrderId="9">
+                  <position x="100" y="360" />
+                  <connectionPointIn>
+                    <relPosition x="0" y="0" />
+                  </connectionPointIn>
+                </return>
+              </CFC>
+            </data>
+          </addData>
+        </body>
+        <addData>
+          <data name="http://www.3s-software.com/plcopenxml/interfaceasplaintext" handleUnknown="implementation">
+            <InterfaceAsPlainText>
+              <xhtml xmlns="http://www.w3.org/1999/xhtml">PROGRAM PRG_FixCfc
+VAR
+	bA: BOOL;
+	bB: BOOL;
+	bC: BOOL;
+	bD: BOOL;
+	bOut1: BOOL;
+	bOut2: BOOL;
+	bOut3: BOOL;
+	fbT: TON;
+	tEt: TIME;
+END_VAR
+</xhtml>
+            </InterfaceAsPlainText>
+          </data>
+          <data name="http://www.3s-software.com/plcopenxml/objectid" handleUnknown="discard">
+            <ObjectId>a061f03c-ff3d-4c1f-9312-ac73dc0e2293</ObjectId>
+          </data>
+        </addData>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations />
+  </instances>
+  <addData>
+    <data name="http://www.3s-software.com/plcopenxml/projectstructure" handleUnknown="discard">
+      <ProjectStructure>
+        <Object Name="PRG_FixCfc" ObjectId="a061f03c-ff3d-4c1f-9312-ac73dc0e2293" />
+      </ProjectStructure>
+    </data>
+  </addData>
+</project>
