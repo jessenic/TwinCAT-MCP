@@ -356,7 +356,9 @@ transition) has no proven route, so the server refuses to recreate it. 4024 was 
   compile and the export.
 - The type catalog has the CFC jump and label and the SFC types with the GUIDs XAE stored.
 - A CFC body without a stored version may hold dangling connections (a warning), as XAE stores them.
-- An SFC write may change attribute values of the stored chart only.
+- An SFC write is checked by the SFC rules of section 10 (`SfcValidator`), differentially, with the removal guard.
+  `TWINCATMCP_SFC_WRITE_RULE=attribute-values` switches back to the earlier rule (attribute values of the stored
+  chart only), in case XAE rejects structure that the server generates.
 - `GraphicalProbeResultTests` checks all of this on the fixtures of section 6.
 - `restore_plc_object_backup` imports the native file of a deleted object that owns its file (the route above;
   proven for a function block) and refuses
@@ -367,3 +369,92 @@ transition) has no proven route, so the server refuses to recreate it. 4024 was 
 - `export_plc_object` always passes `true` for children and checks the file against the tree.
 - The dialog watch of both import tools also reports ownerless dialogs.
 - A failed replace is restored by the same delete and native import route.
+
+## 10. SFC stored shape (from fixtures)
+
+This section is read from the five SFC fixtures of section 6 on both builds. It was not probed live. What XAE
+does with a body the server builds is still open (see the end of the section). Names below are archive field
+names. GUIDs are the `AttributeId` values.
+
+**Builds.** Both builds store the same shape. 3.1.4026.27 writes `ImplId` (2L) as the last field of the data
+object. 3.1.4024.78 has no `ImplId`, so its Ids start one lower.
+
+**Data object** (`SFCImplementationObject`): `Root` (an `SFCSegment`), three dictionaries and, on 4026, `ImplId`.
+The dictionaries describe the attribute kinds: `Categories`, `Attributes` (`SFCAttributeDescription`) and
+`EnumTemplates` (`EnumValueTemplate`). `EnumTemplates` need not hold every template in use. The
+alternative-branch fixture uses the Monitoring template, lacks it, and compiles. The server never changes the
+dictionaries.
+
+**Segment** (`SFCSegment`): fields `ElementList` (an `SFCElementList` with `InnerList`), `Attributes`, `Id`,
+`IdParent`. The root segment has no attributes and `IdParent` -1L. A branch's segment has Name, Comment and
+Exclude.
+
+**List typing.** A list whose items share one type carries it as `cet`, and the items have no `t`. A list with
+several types has `t` on every item. An empty list has no `cet`. So the root list has `t` per item, a branch's
+segment list has `cet="SFCSegment"`, and a step's action list has `cet="SFCActionAssociation"`.
+
+**Elements and their attributes**, in stored order:
+
+| Type | Attributes, in order |
+|---|---|
+| `SFCStep` | Name, Comment, Exclude, Symbol, InitStep, Duplication, MinTime, MaxTime, MainAction, EntryAction, ExitAction |
+| `SFCTransition` | Name, Comment, Exclude, Symbol, Duplication, Monitoring |
+| `SFCJump` | Name, Comment, Exclude |
+| `SFCBranch` | Name, Comment, Exclude, Parallel |
+| `SFCActionAssociation` | Name, Comment, Exclude, Symbol, Qualifier |
+
+A step also has the embedded action fields (null in the fixtures), their property lists (empty) and an
+`ElementList` with its action associations. A transition has `VariableName`, `EmbeddedTransition` (null) and
+its property list (empty). A branch has an `ElementList` with its segments.
+
+**Attributes.** Each is an object with `AttributeId` (`{guid}`), `Value`, `Id` and `IdParent`. `Value` is a
+`StringValue`, `BoolValue` or `EnumValue` with `Value` and `DefaultValue`, both strings in double quotes. An
+`EnumValue` also has `TemplateGuid` and a null `BaseType`. Booleans are `"TRUE"` and `"FALSE"`, enums a number
+in quotes.
+
+| Attribute | GUID starts with | Meaning |
+|---|---|---|
+| Name | 38391c6d | step name, transition condition (ST text), jump target, action of an association |
+| Comment | 7d894980 | comment |
+| Exclude | 01580b27 | exclude from build |
+| Symbol | bc882c11 | symbol access, enum template 79a4fdd5: Unspecified, None, Read, Write, ReadWrite |
+| InitStep | 6844a48e | initial step |
+| Duplication | 62e1754b | copy implementations with the element |
+| MinTime, MaxTime | cacf1a68, b693554c | step times |
+| MainAction, EntryAction, ExitAction | 700a583f, a6b08bd8, a2621e18 | step actions by name |
+| Monitoring | 8294df19 | transition monitoring, enum template 6ecff51c: None, Variable, Call |
+| Parallel | 23bdaa98 | parallel (TRUE) or alternative (FALSE) branch |
+| Qualifier | e174fc0d | IEC qualifier of an association ("N" in the fixtures) |
+
+The full GUIDs are in `SfcAttributeIds` in `SfcDocument.cs`.
+
+**Ids.** Elements and attributes share one Id space. XAE numbers depth first: an element, then its attributes,
+then what it holds. `IdParent` is the Id of the owner: the segment for an element in a sequence, the branch for
+a segment, the step for an association, the element for an attribute.
+
+**Sequences.** A transition condition is the transition's Name, an ST expression stored as text. A jump is the
+last element of its sequence and follows a transition. An alternative branch follows a step; each of its
+branches starts with a transition and ends with a transition or a jump. A parallel branch follows a
+transition; each of its branches starts and ends with a step. Both branch kinds are `SFCBranch`; only Parallel
+tells them apart.
+
+**TypeList.** Exactly the types the body uses. `SFCBranch` and `SFCActionAssociation` appear only when the
+chart has one.
+
+**Not in the fixtures, so not known:**
+
+- Embedded actions and transitions. Every `Embedded*` field is null and every property list is empty. The view
+  renders a nested NWL, CFC or SFC archive or a text value it finds there, and lists anything else in its footer.
+- A qualifier with a time. The PLCopen export has an empty `duration`. The server stores the time after the
+  qualifier ("L T#5S") and says so in its notes.
+- A double quote in an attribute value. The editor refuses one.
+- Whether XAE accepts structure the server builds (new steps, branches, jumps). Hence the write-rule switch in
+  section 9.
+
+**What the server does with this.** `SfcDocument` reads this shape and builds new elements with the fields,
+attributes, defaults, Ids and list typing above. `SfcValidator` checks the chart rules (one initial step,
+unique step names, the sequence rules above, jump targets, branch shapes, no empty condition, IEC qualifiers)
+and the archive rules (fields per type, attribute forms, Ids, `IdParent`, list typing, `TypeList`). `SfcEditor`
+offers `sfc_rename_step`, `sfc_delete_step`, `sfc_add_step_transition`, `sfc_set_transition`,
+`sfc_add_branch`, `sfc_add_jump`, `sfc_set_action_association` and `sfc_set_initial_step`. Its result must pass
+the validator without new violations.

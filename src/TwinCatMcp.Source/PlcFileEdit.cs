@@ -91,8 +91,8 @@ public sealed record PlcFileEditPlan(string? Refusal, bool Unchanged, string? Di
 /// Plans a write of a declaration or a body of an object or member in its file. ST text replaces the element's text.
 /// A graphical body (FBD/LD, CFC, SFC) can only be replaced by XML with the same root, and goes through
 /// <see cref="GraphicalWriteGuard"/>: the format rules (only what the edit introduces is refused), the server's
-/// repairs, the removal guard (allowRemoval) and, for SFC, the rule that only attribute values may change. The new
-/// body is then put into the file in place of the old one; the rest of the file keeps its bytes.
+/// repairs and the removal guard (allowRemoval); an SFC body is checked by <see cref="SfcValidator"/>. The new body is
+/// then put into the file in place of the old one; the rest of the file keeps its bytes.
 /// </summary>
 public static class PlcFileEdit
 {

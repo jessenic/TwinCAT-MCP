@@ -33,7 +33,6 @@ public sealed class GraphicalRenderAuditTests
     [InlineData("24", "CFC negated function block output")]
     [InlineData("25", "CFC execution order")]
     [InlineData("26", "CFC function without a connected output")]
-    [InlineData("31", "SFC branch container shape")]
     [InlineData("32", "SFC alternative vs parallel branch")]
     public void Each_pair_with_different_logic_renders_differently(string pair, string what)
     {

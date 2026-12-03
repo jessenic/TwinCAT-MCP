@@ -17,12 +17,6 @@ namespace TwinCatMcp.Source;
 /// </summary>
 public static class GraphicalCodeRenderer
 {
-    // SFC element attributes (AttributeId GUIDs): the element's text (step name, transition condition, jump
-    // target), its comment, and whether a step is the initial step.
-    private const string SfcName = "38391c6d-6d4a-42f8-8ee7-9f45e5adafa8";
-    private const string SfcComment = "7d894980-aeea-405c-a0f6-e2b26429c58f";
-    private const string SfcInitialStep = "6844a48e-46c2-4cc8-a185-a478f3b99cc0";
-
     /// <summary>Views longer than this are cut with a notice; read single networks or the XML instead.</summary>
     public const int MaxViewChars = 400_000;
 
@@ -89,7 +83,8 @@ public static class GraphicalCodeRenderer
                     locate = CfcRenderer.ElementOf;
                     break;
                 case "SFC":
-                    new SfcWriter(output, reader).Write(data);
+                    new SfcRenderer(output, reader).Write(data);
+                    locate = SfcRenderer.ElementOf;
                     break;
                 default:
                     return new GraphicalView($"(* {root} bodies are not rendered; read the XML. *){Environment.NewLine}", 0, []);
@@ -672,93 +667,6 @@ public static class GraphicalCodeRenderer
                 return $"NOT ({args[0]})" + (boxType.Equals("NOT", StringComparison.OrdinalIgnoreCase) ? "" : $" (* box {boxType} *)");
             var known = CallLike.Contains(callType) || callType is "Move" or "Not" || callType.Equals(boxType, StringComparison.OrdinalIgnoreCase);
             return $"{boxType}({string.Join(", ", args)})" + (known ? "" : $" (* CallType {callType} *)");
-        }
-    }
-
-    // ---- SFC ---------------------------------------------------------------------------------------------
-
-    private sealed class SfcWriter(StringBuilder output, ArchiveReader r)
-    {
-        public void Write(XElement root)
-        {
-            var segment = Obj(root, "Root");
-            if (segment is null)
-            {
-                output.AppendLine("(* no SFC root segment *)");
-                return;
-            }
-            WriteSegment(segment, "");
-        }
-
-        private void WriteSegment(XElement segment, string indent)
-        {
-            foreach (var element in List(Obj(segment, "ElementList"), "InnerList").Where(e => e.Name == "o"))
-            {
-                var type = TypeOf(element);
-                var name = Attribute(element, SfcName);
-                var comment = Attribute(element, SfcComment);
-                switch (type)
-                {
-                    case "SFCStep":
-                        var initialValue = Attribute(element, SfcInitialStep);
-                        var initial = initialValue == "TRUE";
-                        if (initialValue is not (null or "TRUE" or "FALSE"))
-                            output.AppendLine($"{indent}(* initial-step attribute {initialValue} *)");
-                        var actions = new List<string>();
-                        foreach (var a in Attributes(element))
-                        {
-                            if (Raw(a, "AttributeId") is not { } id || id.Trim('{', '}') is SfcName or SfcComment or SfcInitialStep)
-                                continue;
-                            // Attributes other than name, comment and initial flag: shown by their GUID until their meaning is known.
-                            r.Val(a, "AttributeId");
-                            actions.Add($"attr {id} = {r.Val(Obj(a, "Value"), "Value") ?? "null"}");
-                        }
-                        var embedded = new[] { "EmbeddedEntryAction", "EmbeddedMainAction", "EmbeddedExitAction" }
-                            .Where(n => element.Elements().Any(e => (string?)e.Attribute("n") == n && e.Name != "n"))
-                            .Select(n => n.Replace("Embedded", "").Replace("Action", "").ToLowerInvariant() + " (embedded)");
-                        var all = actions.Concat(embedded).ToList();
-                        output.AppendLine($"{indent}{(initial ? "INITIAL_STEP" : "STEP")} {name}{(all.Count > 0 ? ": " + string.Join(", ", all) : "")}");
-                        break;
-                    case "SFCTransition":
-                        output.AppendLine($"{indent}  TRANSITION {name}");
-                        break;
-                    case "SFCJump":
-                        output.AppendLine($"{indent}  JUMP {name}");
-                        break;
-                    default:
-                        var branches = element.Descendants("o").Where(o => TypeOf(o) == "SFCSegment" && o.Parent?.Ancestors("o").FirstOrDefault() == element).ToList();
-                        if (branches.Count > 0)
-                        {
-                            output.AppendLine($"{indent}{type.Replace("SFC", "").ToUpperInvariant()} {{");
-                            var n = 0;
-                            foreach (var branch in branches)
-                            {
-                                output.AppendLine($"{indent}  branch {++n}:");
-                                WriteSegment(branch, indent + "    ");
-                            }
-                            output.AppendLine($"{indent}}}");
-                        }
-                        else
-                        {
-                            output.AppendLine($"{indent}(* unrendered {type}{(string.IsNullOrEmpty(name) ? "" : " " + name)} *)");
-                        }
-                        break;
-                }
-                Comment(output, indent + "  ", comment);
-            }
-        }
-
-        private static IEnumerable<XElement> Attributes(XElement element)
-            => element.Elements("l2").Where(l => (string?)l.Attribute("n") == "Attributes").Elements("o");
-
-        private string? Attribute(XElement element, string guid)
-        {
-            var attribute = Attributes(element)
-                .FirstOrDefault(a => Raw(a, "AttributeId")?.Trim('{', '}').Equals(guid, StringComparison.OrdinalIgnoreCase) == true);
-            if (attribute is null)
-                return null;
-            r.Val(attribute, "AttributeId");
-            return r.Val(Obj(attribute, "Value"), "Value");
         }
     }
 }

@@ -199,8 +199,9 @@ public static class SourceTools
     [McpServerTool, Description("Replaces the implementation body of a POU or member by editing its file on disk. GVLs, DUTs and properties have no implementation and are rejected (write a property's Get or Set). " +
         "An ST body takes ST text. An FBD, LD, CFC or SFC body takes XML with the same root (NWL, CFC or SFC) as read_pou_source returns it with includeGraphicalXml=true; ST never replaces a diagram. " +
         "A graphical body is checked like write_plc_object_implementation: the format rules (only a violation the edit introduces is refused), the server's repairs (listed in Repairs), " +
-        "and the removal guard: a body that drops a network, box, operand, box input, flag, CFC element or connection is refused unless allowRemoval equals RemovalCount from a dry run. " +
-        "An SFC body may change only attribute values of the stored chart. The new body replaces the old one in the file text; everything outside it keeps its bytes. " + WriteProtocol)]
+        "and the removal guard: a body that drops a network, box, operand, box input, flag, CFC element or connection, or an SFC step, transition, jump, branch or action association, " +
+        "is refused unless allowRemoval equals RemovalCount from a dry run. " +
+        "An SFC body must keep a valid chart: one initial step, unique step names, steps and transitions alternating, jumps to existing steps, branch shapes as XAE writes them. The new body replaces the old one in the file text; everything outside it keeps its bytes. " + WriteProtocol)]
     public static Task<string> WritePouImplementation(
         PlcProjectIndex index,
         SafetyGate safety,

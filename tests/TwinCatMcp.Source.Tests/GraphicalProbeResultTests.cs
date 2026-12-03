@@ -41,11 +41,14 @@ public sealed class GraphicalProbeResultTests
     {
         var body = Body(relative);
         Assert.Null(GraphicalWriteGuard.Check(body, body).Refusal);
-        if (GraphicalBody.RootTagOf(body) == "SFC")
-            return;
         var fresh = GraphicalWriteGuard.Check(null, body);
         Assert.True(fresh.Refusal is null, fresh.Refusal);
-        var violations = GraphicalBody.RootTagOf(body) == "NWL" ? NwlValidator.Validate(body) : CfcValidator.Validate(body);
+        var violations = GraphicalBody.RootTagOf(body) switch
+        {
+            "NWL" => NwlValidator.Validate(body),
+            "SFC" => SfcValidator.Validate(body),
+            _ => CfcValidator.Validate(body),
+        };
         Assert.DoesNotContain(violations, v => v.Action == GraphicalRuleAction.Enforce);
         Assert.DoesNotContain(violations, v => v.Rule is "flag-bits" or "typelist");
     }
@@ -293,15 +296,19 @@ public sealed class GraphicalProbeResultTests
 
     [Theory]
     [MemberData(nameof(Builds))]
-    public void An_sfc_write_may_change_attribute_values_only(string build)
+    public void An_sfc_write_is_validated_and_the_earlier_rule_stays_available(string build)
     {
         var sfc = Fixture(build, "sfc-all-constructs");
         Assert.Null(GraphicalWriteGuard.Check(sfc, sfc).Refusal);
         Assert.Null(GraphicalWriteGuard.Check(sfc, GraphicalXml.Minify(sfc)).Refusal);
+        Assert.Null(GraphicalWriteGuard.Check(null, sfc).Refusal);
 
-        // Rename the initial step.
+        // Rename the initial step and the jump to it: listed as attribute changes.
         var renamed = BodyEdit.Apply(sfc, r =>
-            r.Descendants("v").First(v => (string?)v.Attribute("n") == "Value" && v.Value == "\"Init\"").Value = "\"Start\"");
+        {
+            foreach (var v in r.Descendants("v").Where(v => (string?)v.Attribute("n") == "Value" && v.Value == "\"Init\""))
+                v.Value = "\"Start\"";
+        });
         var check = GraphicalWriteGuard.Check(sfc, renamed);
         Assert.True(check.Refusal is null, check.Refusal);
         Assert.Contains(check.Warnings, w => w.Contains("\"Init\" -> \"Start\"", StringComparison.Ordinal));
@@ -309,14 +316,18 @@ public sealed class GraphicalProbeResultTests
         // A value that loses its quotes is refused.
         var unquoted = BodyEdit.Apply(sfc, r =>
             r.Descendants("v").First(v => (string?)v.Attribute("n") == "Value" && v.Value == "\"Init\"").Value = "Start");
-        Assert.NotNull(GraphicalWriteGuard.Check(sfc, unquoted).Refusal);
+        Assert.StartsWith("SFC:", GraphicalWriteGuard.Check(sfc, unquoted).Refusal);
 
-        // A removed step is a structural change.
+        // A removed step leaves its parallel branch empty: refused, and counted by the removal guard.
         var removed = BodyEdit.Apply(sfc, r => r.Descendants("o").Last(o => (string?)o.Attribute("t") == "SFCStep" || IsStepItem(o)).Remove());
-        Assert.Contains("structure", GraphicalWriteGuard.Check(sfc, removed).Refusal);
+        var refusal = GraphicalWriteGuard.Check(sfc, removed).Refusal;
+        Assert.Contains("is empty", refusal);
+        Assert.Contains("allowRemoval=1", refusal);
 
-        // No stored SFC body: nothing to compare with.
-        Assert.NotNull(GraphicalWriteGuard.Check(null, sfc).Refusal);
+        // The earlier rule refuses any structural change, even a valid one.
+        Assert.Contains("structure", SfcWriteRule.CheckAttributeValuesOnly(sfc, removed).Refusal);
+        Assert.Null(SfcWriteRule.CheckAttributeValuesOnly(sfc, renamed).Refusal);
+        Assert.NotNull(SfcWriteRule.CheckAttributeValuesOnly(null, sfc).Refusal);
     }
 
     private static bool IsStepItem(XElement o) => o.Parent is { Name.LocalName: "l2" } list && (string?)list.Attribute("cet") == "SFCStep";

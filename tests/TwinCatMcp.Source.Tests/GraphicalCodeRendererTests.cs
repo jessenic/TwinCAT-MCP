@@ -124,7 +124,9 @@ public sealed class GraphicalCodeRendererTests
 
         var lines = GraphicalCodeRenderer.Render(xml)!.Replace("\r\n", "\n").TrimEnd().Split('\n');
 
-        Assert.Equal(["INITIAL_STEP Init", "  TRANSITION bStart AND NOT bFault", "STEP Fill", "  JUMP Init"], lines);
+        // The chart breaks a rule (the jump follows a step); the outline marks it under the jump.
+        Assert.Equal(["INITIAL_STEP Init", "  TRANSITION bStart AND NOT bFault", "STEP Fill", "  JUMP Init",
+            "  (* VIOLATION: the jump to Init follows step Fill; a jump follows a transition. *)"], lines);
     }
 
     [Theory]

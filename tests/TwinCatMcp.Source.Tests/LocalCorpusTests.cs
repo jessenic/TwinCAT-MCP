@@ -210,11 +210,11 @@ public sealed class LocalCorpusTests(Xunit.Abstractions.ITestOutputHelper output
                 var same = GraphicalWriteGuard.Check(xml, xml);
                 if (same.Refusal is not null)
                     failures.Add($"{file}: unchanged: {same.Refusal.Split('\n')[0]}");
-                // The same body as a new object or an import: what XAE stored must not be refused (SFC needs a stored chart).
-                if (!xml.TrimStart().StartsWith("<SFC", StringComparison.Ordinal) && GraphicalWriteGuard.Check(null, xml).Refusal is { } fresh)
+                // The same body as a new object or an import: what XAE stored must not be refused.
+                if (GraphicalWriteGuard.Check(null, xml).Refusal is { } fresh)
                     failures.Add($"{file}: as a new body: {fresh.Split('\n')[0]}");
                 var kind = System.Xml.Linq.XElement.Parse(xml).Name.LocalName;
-                var violations = kind == "CFC" ? CfcValidator.Validate(xml) : kind == "NWL" ? NwlValidator.Validate(xml) : [];
+                var violations = kind == "CFC" ? CfcValidator.Validate(xml) : kind == "NWL" ? NwlValidator.Validate(xml) : kind == "SFC" ? SfcValidator.Validate(xml) : [];
                 foreach (var v in violations)
                     rules[v.Rule] = rules.GetValueOrDefault(v.Rule) + 1;
                 if (kind == "NWL" && NwlNetworks.List(xml).Count > 0)
