@@ -200,15 +200,135 @@ Not captured: the CFC composer, selector and connection mark (no PLCopen form th
 LD import. `GraphicalFixtureTests` checks that every fixture parses, renders, survives a minify, lists every
 type it uses, and that the FBD jump and return are coil flags 4 and 8.
 
-## 7. Not answered here
+## 7. Import, export, delete and restore (Q8, Q12, Q13, Q15, native import)
 
-- Q8, Q12, Q13 (import options, delete and re-create, name conflicts) and the online part of Q9: not probed.
-- Q15 (several CDATA nodes): not probed.
+The probes in `GraphicalProbeE2eTests.ImportExport.cs` call the Automation Interface directly
+(`PlcOpenExport`, `PlcOpenExport2`, `PlcOpenImport`, `CreateChild` with subtype 58), so they show what XAE does,
+not what the server's pre-checks allow. Run them with `TWINCAT_PROBE_SCRATCH=<folder name>` to choose the scratch
+folder. Rows marked "both" were seen on 4026 (64-bit) and 4024 (32-bit, pinned).
+
+The type library (`TCatSysManagerLib`) defines `PLCIMPORTOPTIONS`: `NONE = 0`, `REPLACE = 1`, `RENAME = 2`,
+`SKIP = 3`. It also declares `ITcPlcOpenImportExport2.PlcOpenExport2(file, selection, bSubTree)`.
+
+### 7.1 Export (Q8)
+
+The probe object is an FBD function block with an ST action, an ST method and a property with Get and Set. Each
+body holds a marker text.
+
+| Call | Result | Build |
+|---|---|---|
+| `PlcOpenExport(file, "FB")` (two arguments, what the server calls) | the POU with its action, method, property, both accessors and all bodies | both |
+| `PlcOpenExport2(file, "FB", true)` | exists on both builds; the same content as the two-argument call (same size) | both |
+| `PlcOpenExport2(file, "FB", false)` | only the POU and its own body; no action, method or property | both |
+| `PlcOpenExport(file, "FB", true)` (a third argument) | fails: `DISP_E_BADPARAMCOUNT` (0x8002000E) | both |
+| selection of a child (`FB.ActA`, `FB.MethA`), with either call | fails: "Couldn't create ExportObjects" | both |
+| two objects, `FB;POUs.MAIN` | both POUs in one file | both |
+| `FB;MAIN` (MAIN is in the POUs folder) | fails: "Selection 'MAIN' not found" | 4026 |
+| target file exists (also read-only), either call | fails: "File ... already exists! Parameter name: bstrFile"; the file is left as it was | both |
+
+- **The two-argument export already includes the children.** `bSubTree=true` is what it does; `false` drops them.
+  So the server's export does not lose actions, methods or properties.
+- **Export never overwrites.** XAE refuses an existing file. The server's `overwrite=true` therefore needs to
+  delete or move the old file first; passing the call through fails.
+- The 4026 export writes the declarations as plain text (`interfaceasplaintext`, 4 blocks) and the access
+  modifiers. **The 4024 export writes neither.** See 7.3 for what that does on import.
+- The export carries GUIDs: `<ObjectId>` for the POU and actions, an `ObjectId` attribute on methods and
+  properties, and a `ProjectStructure` list with all of them. Property accessors have none.
+
+### 7.2 PlcOpenImport on a name conflict (Q13)
+
+Setup per option: an ST function block `v1` with action `ActOld` and method `MethOld`, saved and exported. The file
+to import is that export with `v1` changed to `v2`, the method removed and a new action `ActNew` added. It is
+imported with selection "" and `bSubTree=true`.
+
+| Option | Call | Result | GUIDs | Build |
+|---|---|---|---|---|
+| 0 NONE | throws "Creation of object 'FB' failed. Reason: Import conflict!" | nothing changed | unchanged | both |
+| 1 REPLACE | returns | the object is replaced in place. `MethOld`, which the file does not hold, **is deleted**. `ActNew` is added. Body is `v2`. | POU and `ActOld` keep their GUIDs | 4026 |
+| 1 REPLACE | returns | as on 4026, but `ActOld` keeps its `v1` body | **the POU gets a new GUID**; `ActOld` keeps its GUID | 4024 |
+| 2 RENAME | returns | a second object `FB_1` with the file's content; the original is untouched | all new GUIDs, not the file's | both |
+| 3 SKIP | returns | nothing changed, no message | unchanged | both |
+| 4 (not defined) | returns | behaves like RENAME | new GUIDs | both |
+
+- No option raised a dialog.
+- REPLACE removes children that are not in the file. After it, the server's save reported the method it had
+  written as lost ("written code is missing"): the tracker sees the loss.
+- REPLACE on 4024 changes the POU's GUID and does not replace an existing action's body. It is not an exact
+  replace on that build.
+- CheckAllObjects passed after every option.
+
+### 7.3 Delete and restore (Q12)
+
+The object: an FBD function block with an action, a method, a property with Get and Set, and `bLinked AT %I* :
+BOOL`, called from MAIN. `MAIN.fbRest.bLinked` (PLC instance, `PlcTask Inputs`) is linked to an output variable of
+a task image (`TIRT^ProbeTask^Outputs^bTaskOut`). A PLC input does not link to an input of a task image ("do not
+match"). Before each route the project is saved, the `.TcPOU` file is copied and the object is exported. Then the
+object is deleted, optionally built (the build fails: MAIN names an unknown type), and restored. "Same" compares
+with the state before the delete.
+
+| Route | Build between | Object, children | GUIDs | Body fingerprint | Declarations | Link | Build |
+|---|---|---|---|---|---|---|---|
+| native import of the saved `.TcPOU` (`CreateChild` 58) | no | same | same, all six | same | same | kept | both |
+| native import of the saved `.TcPOU` | yes | same | same, all six | same | same | kept | both |
+| PLCopen import of the export (option 0) | no | same | POU, action, method, property kept; **Get and Set get new GUIDs** | **changed** | same on 4026; **changed on 4024** | kept | both |
+| PLCopen import of the export | yes | same | as above | changed (same as the first PLCopen copy) | as above | kept | both |
+
+- **Only the native import of the saved file gives back an identical object.** XAE accepts the old GUID after the
+  delete, with or without a build in between. Delete removes the `.TcPOU` from disk, so the copy must be taken first.
+- PLCopen restores the tree and most GUIDs (it reads them from `ObjectId`), but the accessors get new GUIDs and the
+  FBD body is converted: `Operand.Type` emptied, `LValue` false on the coil, `InputFlags` null, `EN`/`ENO` null,
+  `Flags.Fixed` true, `ContainsExtensibleInputs` false, all element Ids renumbered.
+- On 4024 the export has no plain-text declarations, so PLCopen import rebuilds them: `bIn : BOOL;` becomes
+  `bIn: BOOL;`, and `PUBLIC` is dropped from the method, the property and the accessors.
+- **The I/O link survived every route**, also a failing build between delete and import: the mapping XAE
+  produces still names `MAIN.fbRest.bLinked`, and after the save it is in the `.tmc` and the instance `.xti`.
+  Links are kept by symbol name, not by object GUID. Task assignments and visualisation references were not probed.
+
+### 7.4 Several CDATA nodes (Q15)
+
+The probe closed the solution, rewrote two `.TcPOU` files so that the declaration and the ST body are stored as
+several nodes, and opened the solution again. One file has two CDATA nodes, split inside `arr[idx[1]]>0` (the text
+holds `]]>`). The other has CDATA, a plain text node with `&amp;`, and CDATA.
+
+| Question | Answer | Build |
+|---|---|---|
+| What `DeclarationText` and `ImplementationText` return | the concatenation of all nodes, in order, for both files | both |
+| Does it compile | yes | both |
+| How XAE writes such a body after a change and a save | it splits it itself: `<![CDATA[bA := arr[idx[1]]]]><![CDATA[> 0; ...]]>` | both |
+| A file XAE did not write back | left as it was (CDATA + text + CDATA) | both |
+
+So XAE reads several nodes as one text, and its own writer creates split CDATA whenever the text holds `]]>`. A
+file reader must concatenate all text and CDATA nodes of the element.
+
+### 7.5 Native import (CreateChild 58)
+
+The import goes into the PLC project root. "Pre-check" is what the server's `NativeImportCheck` says; every file
+below was refused there, and XAE was called anyway.
+
+| Case | XAE | Build |
+|---|---|---|
+| a new Name with the GUID of an existing object | imported; **XAE gives it a new GUID**; the existing object keeps its own | both |
+| `Name` in the file differs from the file name | imported under the `Name` in the file; the file on disk is renamed to it | both |
+| a file whose POU has no `Id` | imported; XAE gives it a GUID | both |
+| batch `[ok, not well-formed, ok]` | throws ("Cannot access a closed file" on 4026, "Object reference not set" on 4024); **nothing** of the batch is imported | both |
+| batch `[ok, unknown object element, ok]` | throws "Object reference not set"; **the first and the third file are imported**, the broken one is not | both |
+| a file whose Name is an existing object | **dialog: "TcXaeShell"**, text "A file of this name is already part of the project. Do you want to overwrite it?" (Yes / No). Recorded, not answered; the probe ended its own XAE. | both |
+
+- A thrown error does not mean nothing was imported: the batch result must be read from the tree.
+- XAE silently repairs a duplicate or missing GUID. A restore that relies on the GUID must check it after import.
+- The name-conflict dialog has no disabled owner window while the IDE is hidden. The server's dialog watch
+  (`HmiIdeGuard.FindModalDialogs`) looks only for such owned dialogs and did not see it; the call waited for more
+  than 8 minutes. The probe adds its own watch for any visible dialog window of its XAE.
+
+## 8. Not answered here
+
+- The online part of Q9.
+- Task assignments and visualisation references of a deleted object (Q12).
 - 3.1.4024.22: the pinned build hung in the first build.
 - Runtime behaviour: nothing was downloaded, so the flag meanings come from the export and the compiler, not
   from a running PLC.
 
-## 8. What the server does with these results
+## 9. What the server does with these results
 
 - The view reads flags by the table in section 1: `R_EDGE` for 16, `F_EDGE` for 32, set and reset as one field
   with negation, a jump coil as `IF x THEN JMP lbl; END_IF;` and a return coil as `IF x THEN RETURN; END_IF;`.

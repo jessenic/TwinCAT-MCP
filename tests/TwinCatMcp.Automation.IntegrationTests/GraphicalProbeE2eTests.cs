@@ -19,7 +19,7 @@ namespace TwinCatMcp.Automation.IntegrationTests;
 /// and PLCopen exports. The probes record; they assert only what they need to continue. No activation, download or
 /// login. A modal dialog is recorded with its title and ends the probe's own XAE by its process id.
 /// </summary>
-public sealed class GraphicalProbeE2eTests : IAsyncLifetime
+public sealed partial class GraphicalProbeE2eTests : IAsyncLifetime
 {
     private const string Root = "TIPC^Plc1^Plc1 Project";
     private static readonly XNamespace Tc6 = "http://www.plcopen.org/xml/tc6_0200";
@@ -27,12 +27,14 @@ public sealed class GraphicalProbeE2eTests : IAsyncLifetime
     private readonly StaThreadDispatcher _dispatcher = new();
     private readonly ITestOutputHelper _output;
     private readonly string _scratch = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwinCatMcp", "plc-scratch", "hardening-probes", $"p-{Guid.NewGuid():N}"[..10]);
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwinCatMcp", "plc-scratch",
+        Environment.GetEnvironmentVariable("TWINCAT_PROBE_SCRATCH") is { Length: > 0 } scratch ? scratch : "hardening-probes", $"p-{Guid.NewGuid():N}"[..10]);
     private readonly string _out;
     private readonly StringBuilder _log = new();
     private readonly List<string> _rows = [];
     private XaeShellSession? _session;
     private string _probe = "probe";
+    private int _solutions;
 
     public GraphicalProbeE2eTests(ITestOutputHelper output)
     {
@@ -828,11 +830,14 @@ public sealed class GraphicalProbeE2eTests : IAsyncLifetime
     {
         var session = _session!;
         Directory.CreateDirectory(_scratch);
-        var solution = Path.Combine(_scratch, "Scratch.sln");
+        // A probe that ends its XAE after a dialog starts again in a new folder, so the solutions do not collide.
+        var folder = _solutions++ == 0 ? _scratch : Path.Combine(_scratch, $"s{_solutions}");
+        Directory.CreateDirectory(folder);
+        var solution = Path.Combine(folder, "Scratch.sln");
         var template = TwinCatProjectTemplate();
         if (Environment.GetEnvironmentVariable("TWINCAT_E2E_TCVERSION") is { Length: > 0 } version)
         {
-            template = Path.Combine(_scratch, "Pinned.tsproj");
+            template = Path.Combine(folder, "Pinned.tsproj");
             File.WriteAllText(template, $"<?xml version=\"1.0\"?>\r\n<TcSmProject TcSmVersion=\"1.0\" TcVersion=\"{version}\" TcVersionFixed=\"true\">\r\n\t<Project/>\r\n</TcSmProject>\r\n");
         }
         Assert.True((await Step(session.CreateXaeSolutionAsync(solution, ct), "creating the solution")).Open);
@@ -858,6 +863,17 @@ public sealed class GraphicalProbeE2eTests : IAsyncLifetime
                 Log($"adding the PLC project, attempt {attempt}: {ex.Message}");
                 await Task.Delay(5000, ct);
             }
+        }
+        if (pid is null)
+        {
+            // Another XAE started at the same moment, so the session could not tell which one it launched. The
+            // DTE's main window names the process; it is logged, and the session still terminates nothing it cannot prove.
+            try
+            {
+                var fromWindow = await session.ProbeAsync<int>((dte, sys) => { GetWindowThreadProcessId((nint)(int)dte.MainWindow.HWnd, out var p); return (int)p; }, "reading the XAE process id", ct);
+                Log($"xae pid from the DTE main window: {fromWindow}");
+            }
+            catch (Exception ex) { Log("xae pid from the DTE main window: " + ex.Message); }
         }
     }
 
@@ -1171,6 +1187,9 @@ public sealed class GraphicalProbeE2eTests : IAsyncLifetime
         _log.AppendLine(line);
         _output.WriteLine(line);
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
 
     private void Row(params string[] cells) => _rows.Add(string.Join("\t", cells.Select(c => (c ?? "").Replace("\t", " ").Replace("\r", " ").Replace("\n", " "))));
 
