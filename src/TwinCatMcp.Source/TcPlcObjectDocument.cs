@@ -41,6 +41,18 @@ public sealed class TcPlcObjectDocument
     /// <summary>The text differs from what was loaded or last saved.</summary>
     public bool IsModified => !_diskBytes.AsSpan().SequenceEqual(RenderBytes());
 
+    /// <summary>SHA-256 (lower-case hex) of the file bytes as loaded or last saved.</summary>
+    public string FileSha256 => Sha256(_diskBytes);
+
+    /// <summary>SHA-256 (lower-case hex) of bytes, the form <see cref="FileSha256"/> uses.</summary>
+    public static string Sha256(byte[] bytes) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+
+    /// <summary>SHA-256 of the file as it is on disk now.</summary>
+    public static string HashFile(string filePath) => Sha256(ReadShared(filePath));
+
+    /// <summary>Element names of the members a POU file holds below the object (a property holds Get and Set).</summary>
+    public static readonly IReadOnlyList<string> MemberElementNames = ["Action", "Method", "Property", "Get", "Set", "Transition"];
+
     private TcPlcObjectDocument(string filePath, PlcObjectKind kind, byte[] bytes)
     {
         FilePath = filePath;
@@ -79,6 +91,65 @@ public sealed class TcPlcObjectDocument
             ?? throw new InvalidDataException($"'{FilePath}': {Describe(owner)} has no <Declaration><![CDATA[...]]></Declaration>");
         return TextOf(declaration);
     }
+
+    /// <summary>The declaration text, or null when the object or member has none (actions and transitions have none).</summary>
+    public string? TryGetDeclarationText(IReadOnlyList<string>? memberPath = null)
+    {
+        var declaration = Resolve(memberPath).Element("Declaration");
+        return declaration is null ? null : TextOf(declaration);
+    }
+
+    /// <summary>
+    /// Every member below the object, depth first in file order: actions, methods, properties with their Get and Set,
+    /// and transitions. <see cref="PlcMemberInfo.Name"/> is the path below the object ("P_Value.Get").
+    /// </summary>
+    public IReadOnlyList<PlcMemberInfo> Members()
+    {
+        var members = new List<PlcMemberInfo>();
+        Collect(_objectElement, "");
+        return members;
+
+        void Collect(XElement parent, string prefix)
+        {
+            foreach (var element in parent.Elements().Where(IsMember))
+            {
+                var path = prefix + (string?)element.Attribute("Name");
+                members.Add(Info(element, path));
+                Collect(element, path + ".");
+            }
+        }
+    }
+
+    /// <summary>The member at <paramref name="memberPath"/>, with its names spelled as stored. Throws <see cref="InvalidDataException"/> when there is none.</summary>
+    public PlcMemberInfo DescribeMember(IReadOnlyList<string> memberPath)
+    {
+        var element = Resolve(memberPath);
+        var names = element.AncestorsAndSelf().TakeWhile(e => e != _objectElement).Reverse().Select(e => (string?)e.Attribute("Name") ?? "");
+        return Info(element, string.Join('.', names));
+    }
+
+    private static PlcMemberInfo Info(XElement element, string path)
+    {
+        var body = BodyOf(element);
+        string? language = null;
+        if (body is not null)
+        {
+            language = body.Name.LocalName;
+            if (GraphicalBody.StorageFormats.Contains(language, StringComparer.Ordinal))
+                language = language == "NWL" ? ViewLanguage(body) : language;
+        }
+        return new PlcMemberInfo(path, element.Name.LocalName, (string?)element.Attribute("Id"), language);
+    }
+
+    // FBD or LD, from DefaultViewMode, as GraphicalBody reads it.
+    private static string ViewLanguage(XElement nwl)
+    {
+        var mode = nwl.Descendants("v").FirstOrDefault(v => (string?)v.Attribute("n") == "DefaultViewMode")?.Value.Trim('"') ?? "";
+        return mode.StartsWith("Ld", StringComparison.OrdinalIgnoreCase) ? "LD" : "FBD";
+    }
+
+    private static bool IsMember(XElement element)
+        => element.Attribute("Name") is not null && MemberElementNames.Contains(element.Name.LocalName, StringComparer.Ordinal);
 
     /// <summary>The implementation (body) text of a text body (ST); null for graphical bodies and for GVLs/DUTs, which have none.</summary>
     public string? GetImplementationText(IReadOnlyList<string>? memberPath = null)
@@ -147,11 +218,48 @@ public sealed class TcPlcObjectDocument
     }
 
     /// <summary>
+    /// Replaces a graphical body (&lt;NWL&gt;, &lt;CFC&gt;, &lt;SFC&gt;) with <paramref name="xml"/>, which must have the same
+    /// root element. The text from the start tag of the old body to its end tag is replaced by
+    /// <paramref name="xml"/> as given; every other character of the file stays as it was. The caller checks the
+    /// body (<see cref="GraphicalWriteGuard"/>) before.
+    /// </summary>
+    public void SetGraphicalImplementationXml(string xml, IReadOnlyList<string>? memberPath = null)
+    {
+        var owner = Resolve(memberPath);
+        var body = BodyOf(owner);
+        if (body is null || body.Name.LocalName.Equals("ST", StringComparison.OrdinalIgnoreCase) || !body.HasElements)
+            throw new InvalidDataException($"'{FilePath}': {Describe(owner)} has no graphical body to replace.");
+        XmlConvert.VerifyXmlChars(xml);
+        var trimmed = xml.Trim().TrimStart('﻿');
+        // An XML declaration belongs to a file, not to an element inside one.
+        if (trimmed.StartsWith("<?xml", StringComparison.Ordinal) && trimmed.IndexOf("?>", StringComparison.Ordinal) is var end and > 0)
+            trimmed = trimmed[(end + 2)..].TrimStart();
+        var root = GraphicalBody.Parse(trimmed, expectedRoot: body.Name.LocalName).Root;
+        if (root.Name.Namespace != body.Name.Namespace)
+            throw new InvalidDataException($"'{FilePath}': the new body's root element is in another namespace than <{body.Name.LocalName}>.");
+        var span = _spans[body];
+        var previous = _text;
+        _text = _text[..span.Start] + trimmed + _text[span.End..];
+        try
+        {
+            Reparse();
+        }
+        catch
+        {
+            _text = previous;
+            Reparse();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Writes the document to disk: to a temporary file in the same folder first, which then replaces the file, so
     /// a failure never leaves a half-written file. The text is checked as XML before anything is written, and the
     /// file is read again afterwards; an <see cref="IOException"/> says when it does not hold the written bytes.
     /// </summary>
-    public void Save()
+    /// <param name="expectedFileSha256">When given, the file is read just before it is replaced, and
+    /// <see cref="PlcFileChangedException"/> is thrown (nothing written) when its SHA-256 differs.</param>
+    public void Save(string? expectedFileSha256 = null)
     {
         if (_notWritable is not null)
             throw new InvalidDataException(_notWritable);
@@ -160,6 +268,12 @@ public sealed class TcPlcObjectDocument
         _ = ParseText(_text);
 
         var bytes = RenderBytes();
+        if (expectedFileSha256 is not null)
+        {
+            var current = HashFile(FilePath);
+            if (!string.Equals(current, expectedFileSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new PlcFileChangedException(FilePath, expectedFileSha256.Trim(), current);
+        }
         WriteAtomically(FilePath, bytes);
 
         var stored = ReadShared(FilePath);
@@ -243,8 +357,11 @@ public sealed class TcPlcObjectDocument
         var element = _objectElement;
         foreach (var name in memberPath ?? [])
         {
-            element = element.Elements().FirstOrDefault(e => string.Equals((string?)e.Attribute("Name"), name, StringComparison.OrdinalIgnoreCase))
-                ?? throw new InvalidDataException($"'{FilePath}': {Describe(element)} has no member '{name}'.");
+            var parent = element;
+            element = parent.Elements().Where(IsMember).FirstOrDefault(e => string.Equals((string?)e.Attribute("Name"), name, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidDataException($"'{FilePath}': {Describe(parent)} has no member '{name}'" +
+                    (parent.Elements().Where(IsMember).Select(e => (string?)e.Attribute("Name")).ToList() is { Count: > 0 } names
+                        ? $" (it has {string.Join(", ", names)})." : "."));
         }
         return element;
     }
@@ -335,4 +452,13 @@ public sealed class TcPlcObjectDocument
             }
         }
     }
+}
+
+/// <summary>The file changed on disk after it was loaded; nothing was written.</summary>
+public sealed class PlcFileChangedException(string filePath, string expectedSha256, string currentSha256)
+    : IOException($"'{filePath}' changed on disk after it was read (expected SHA-256 {expectedSha256[..Math.Min(12, expectedSha256.Length)]}, now {currentSha256[..12]}). Nothing was written.")
+{
+    public string FilePath { get; } = filePath;
+    public string ExpectedSha256 { get; } = expectedSha256;
+    public string CurrentSha256 { get; } = currentSha256;
 }

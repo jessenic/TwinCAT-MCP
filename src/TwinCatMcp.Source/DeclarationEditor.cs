@@ -57,7 +57,7 @@ public static class DeclarationEditor
     /// A compact unified-diff-style preview (added/removed lines only, with a couple lines of context) —
     /// enough for an LLM or human reviewer to sanity-check an edit without reproducing the whole file.
     /// </summary>
-    private static string BuildLineDiffPreview(string before, string after, int contextLines = 2)
+    public static string BuildLineDiffPreview(string before, string after, int contextLines = 2)
     {
         var beforeLines = SplitLines(before);
         var afterLines = SplitLines(after);
