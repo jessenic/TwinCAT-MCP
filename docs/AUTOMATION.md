@@ -63,7 +63,8 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
   FBD/LD networks become statements (`S=`/`R=` for set/reset coils, parallel LD branches as
   `OR`, short-circuit branches as `OR_ELSE`, EN boxes and EXECUTE boxes as `IF ... THEN`),
   CFC becomes one statement per element in execution order (`// #3` is the order number),
-  SFC an outline of steps, transitions and jumps. CFC pins that use the block's default
+  SFC an outline of steps (with action associations, step times and entry, main and exit
+  actions), transitions, branches and jumps, with chart rule violations marked. CFC pins that use the block's default
   names are not stored in the project and are shown as `in1`/`out1`. `search_plc_source`
   also searches these views.
 - **Members in the file tools**: `list_plc_objects` lists each POU's `Members` (actions,
@@ -78,7 +79,7 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
   `write_plc_object_implementation`, or change one FBD/LD network with
   `edit_plc_object_network` (see below). Only the same storage format is accepted (FBD and LD
   are both `NWL`; `DefaultViewMode` picks the editor view); ST text never replaces a
-  diagram, and malformed XML is refused. An SFC body can only be written back unchanged.
+  diagram, and malformed XML is refused. An SFC body must stay a valid chart (see below).
 - **New objects and transfers**: PLCopen XML through `import_plc_object` is the route for
   new objects and for moving objects between projects. It is not the route for editing an
   existing diagram: the import converts graphical bodies and may change Ids and layout.
@@ -180,12 +181,14 @@ cannot be replaced this way.
 
 Every graphical write (`write_plc_object_implementation` with an FBD, LD or CFC body, and
 `edit_plc_object_network`) is checked against the rules TwinCAT's own bodies follow, before
-anything is written. SFC bodies have no structural rules yet, so a lost step, transition
-or embedded action would not be noticed. An SFC write may therefore change only the values
-of attributes in the stored chart (a step name, a transition condition, a flag). Each
-change is listed in `Warnings`. A body that adds or removes a step, transition, branch,
-jump or action, or changes an Id or the `TypeList`, is refused. Change the structure of
-an SFC in XAE.
+anything is written. An SFC body is checked by the SFC rules: one initial step, unique
+step names, steps and transitions alternating, jumps to existing steps after a transition,
+branch shapes as XAE writes them, no empty transition condition, IEC qualifiers, and the
+fields, Ids and `TypeList` of the archive. As for the other languages, only a violation the
+edit introduces is refused, and a removed step, transition, jump, branch or action
+association counts for the removal guard. A change of attribute values only is listed in
+`Warnings`. The environment variable `TWINCATMCP_SFC_WRITE_RULE=attribute-values` switches
+back to the earlier rule, which refuses any structural change.
 
 - FBD/LD: the archive structure and the object types, the fields each type stores, value
   formats, list typing (`cet` on a list of one type, `t` on every item of a mixed list), the
@@ -247,7 +250,7 @@ Status by language:
 |---|---|
 | FBD, LD | Rules, repairs and removal guard as above; single networks with `edit_plc_object_network` |
 | CFC | Ids, connections, box texts, `TypeList` and removal guard. Execution order is the position in the element list (measured). The composer, selector and connection mark were not captured; build after a write |
-| SFC | Attribute values of the stored chart only (step names, transition conditions); no structural change |
+| SFC | Chart rules, `TypeList` repair and removal guard. Structure written by the server is not yet confirmed against XAE; build after a structural write |
 
 A write changes the IDE's project. Run `save_project` to put it on disk.
 
@@ -1015,6 +1018,7 @@ These change what existing callers get:
   50,000 characters inline. `Implementation` is then null and `Notice` says how to read it
   (by network, minified or as a file); `inlineLargeBody=true` returns it inline.
 - An SFC write may change only attribute values of the stored chart (before: any body).
+  Later: an SFC write is checked by the SFC rules and may change the structure.
 - `allowInputFlagMismatch` has no effect: a short `InputFlags` list is always refused.
 - The view of FBD/LD shows jumps and returns as `JMP` and `RETURN` and drops the
   `(* meaning unverified *)` marker on edges.

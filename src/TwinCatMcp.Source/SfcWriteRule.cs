@@ -4,17 +4,68 @@ using static TwinCatMcp.Source.GraphicalRules;
 
 namespace TwinCatMcp.Source;
 
+/// <summary>How SFC whole-body writes are checked.</summary>
+public enum SfcWriteMode
+{
+    /// <summary>The default: <see cref="SfcValidator"/> on the old and new body, differential, with the removal guard.
+    /// A write may add, remove and move steps, transitions, branches, jumps and actions when the chart stays valid.</summary>
+    Validated,
+
+    /// <summary>The earlier rule, kept as a fallback in case XAE rejects structure the server generates: the chart's
+    /// structure must stay as stored and only attribute values may change.</summary>
+    AttributeValuesOnly,
+}
+
 /// <summary>
-/// What an SFC write may change (hardening plan, section 4.4). There are no structural SFC rules yet, so a write
-/// must keep the chart's structure: the same steps, transitions, branches, jumps, actions, Ids and TypeList. Only the
-/// values of attributes may change (a step name, a transition condition, a flag), and each change is listed. A body
-/// that adds or removes anything is refused; change the structure of an SFC in XAE.
+/// What an SFC write may change (hardening plan, section 4.4). By default (<see cref="SfcWriteMode.Validated"/>) a
+/// write goes through <see cref="SfcValidator"/> like an FBD/LD or CFC write. <see cref="Mode"/> switches back to the
+/// earlier rule (<see cref="CheckAttributeValuesOnly"/>): the same steps, transitions, branches, jumps, actions, Ids
+/// and TypeList, and only the values of attributes may change. The environment variable
+/// <see cref="ModeVariable"/>=attribute-values selects it at start.
 /// </summary>
 public static class SfcWriteRule
 {
     private const int MaxListed = 10;
 
-    public static GraphicalWriteCheck Check(string? previous, string next)
+    /// <summary>Set to "attribute-values" to allow only attribute value changes in SFC writes.</summary>
+    public const string ModeVariable = "TWINCATMCP_SFC_WRITE_RULE";
+
+    /// <summary>The rule SFC writes use; read from <see cref="ModeVariable"/> at start.</summary>
+    public static SfcWriteMode Mode { get; set; } = ParseMode(Environment.GetEnvironmentVariable(ModeVariable));
+
+    /// <summary>The mode a setting names: "attribute-values" (or "AttributeValuesOnly") for the earlier rule, anything else validated.</summary>
+    public static SfcWriteMode ParseMode(string? setting)
+        => setting?.Trim().Replace("-", "").Replace("_", "").ToLowerInvariant() is "attributevalues" or "attributevaluesonly"
+            ? SfcWriteMode.AttributeValuesOnly
+            : SfcWriteMode.Validated;
+
+    /// <summary>
+    /// The attribute values a write changes, one line each ("element 4L, attribute 5L: "Init" -> "Start""), when the
+    /// chart's structure is the same; null when the structure differs or a body cannot be read.
+    /// </summary>
+    public static IReadOnlyList<string>? AttributeChanges(string? previous, string next)
+    {
+        try
+        {
+            if (previous is null || GraphicalBody.RootTagOf(previous) != "SFC")
+                return null;
+            var oldValues = new List<(string Where, string Value)>();
+            var newValues = new List<(string Where, string Value)>();
+            if (Shape(GraphicalXml.Parse(previous), oldValues) != Shape(GraphicalXml.Parse(next), newValues) || oldValues.Count != newValues.Count)
+                return null;
+            return oldValues.Select((o, i) => (o.Where, Before: o.Value, After: newValues[i].Value))
+                .Where(c => c.Before != c.After)
+                .Select(c => $"{c.Where}: {c.Before} -> {c.After}")
+                .ToList();
+        }
+        catch (XmlException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The earlier rule: only attribute values of the stored chart may change.</summary>
+    public static GraphicalWriteCheck CheckAttributeValuesOnly(string? previous, string next)
     {
         XElement newRoot, oldRoot;
         try

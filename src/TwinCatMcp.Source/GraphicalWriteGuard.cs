@@ -11,8 +11,9 @@ public sealed record GraphicalWriteCheck(string Body, string? Refusal, IReadOnly
     IReadOnlyList<string> Removals, int RemovalCount);
 
 /// <summary>
-/// Runs <see cref="NwlValidator"/> or <see cref="CfcValidator"/> on an edit and turns the result into a refusal or
-/// warnings. An SFC body goes to <see cref="SfcWriteRule"/>: only attribute values of the stored chart may change.
+/// Runs <see cref="NwlValidator"/>, <see cref="CfcValidator"/> or <see cref="SfcValidator"/> on an edit and turns the
+/// result into a refusal or warnings. For SFC, <see cref="SfcWriteRule.Mode"/> can switch back to the earlier rule
+/// that lets a write change attribute values only.
 /// </summary>
 public static class GraphicalWriteGuard
 {
@@ -29,20 +30,36 @@ public static class GraphicalWriteGuard
     public static GraphicalWriteCheck Check(string? previous, string next, GraphicalEditScope? scope = null, int? allowRemoval = null,
         bool allowInputFlagMismatch = false, string? declaration = null)
     {
-        if (GraphicalBody.RootTagOf(next) == "SFC")
-            return SfcWriteRule.Check(previous, next);
+        var sfc = GraphicalBody.RootTagOf(next) == "SFC";
+        if (sfc && SfcWriteRule.Mode == SfcWriteMode.AttributeValuesOnly)
+            return SfcWriteRule.CheckAttributeValuesOnly(previous, next);
 
-        var result = GraphicalBody.RootTagOf(next) switch
+        GraphicalCheckResult? result;
+        try
         {
-            "NWL" => NwlValidator.Check(previous, next, scope, allowRemoval),
-            "CFC" => CfcValidator.Check(previous, next, allowRemoval, declaration),
-            _ => null,
-        };
+            result = GraphicalBody.RootTagOf(next) switch
+            {
+                "NWL" => NwlValidator.Check(previous, next, scope, allowRemoval),
+                "CFC" => CfcValidator.Check(previous, next, allowRemoval, declaration),
+                "SFC" => SfcValidator.Check(previous, next, allowRemoval),
+                _ => null,
+            };
+        }
+        catch (System.Xml.XmlException ex) when (sfc)
+        {
+            return new GraphicalWriteCheck(string.Empty, $"SFC: the body is not well-formed XML ({ex.Message}).", [], [], [], 0);
+        }
         if (result is null)
             return new GraphicalWriteCheck(next, null, [], [], [], 0);
 
         var warnings = new List<string>();
         var refused = result.Refused.ToList();
+        if (sfc && SfcWriteRule.AttributeChanges(previous, next) is { Count: > 0 } changes)
+        {
+            warnings.AddRange(changes.Take(MaxListed).Select(c => "SFC attribute changed: " + c));
+            if (changes.Count > MaxListed)
+                warnings.Add($"(+{changes.Count - MaxListed} more SFC attribute changes)");
+        }
         warnings.AddRange(Capped(result.Warnings, "", "new warning(s)"));
         warnings.AddRange(Capped(result.Existing, "Already in the stored body: ", "rule violation(s) the stored body already has"));
 
@@ -64,6 +81,8 @@ public static class GraphicalWriteGuard
                           : "");
         if (removal.Blocked)
             refusal = (refusal is null ? "" : refusal + " ") + removal.Message;
+        if (sfc && refusal is not null)
+            refusal = "SFC: " + refusal;
 
         return new GraphicalWriteCheck(result.Body, refusal, warnings, result.Repairs, [.. removal.Items, .. removal.Requested], removal.Count);
     }
