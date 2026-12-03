@@ -395,6 +395,20 @@ public sealed class CfcEditorTests
         Assert.Contains("t=\"CFCInputPinWithSetReset\"", fresh.Body);
     }
 
+    /// <summary>
+    /// 3.1.4024.78 stores an output element's pin as CFCInputPin. A set written there was stored and built as a plain
+    /// assignment (the per-operation E2E test), so the editor refuses it on that shape.
+    /// </summary>
+    [Fact]
+    public void Set_or_reset_on_the_4024_output_pin_shape_is_refused()
+    {
+        var body = Apply(Fixture("3.1.4024.78"), new("cfc_add_box", BoxType: "AND"), new("cfc_add_output", Text: "bOut", SourceElementId: "@1"));
+        var output = body.NewElementIds[1].ToString();
+        var error = Assert.Throws<ArgumentException>(() => Apply(body.Body, new CfcElementOperation("cfc_set_pin", ElementId: output, SetReset: "set")));
+        Assert.Contains("plain assignment", error.Message);
+        Apply(body.Body, new CfcElementOperation("cfc_set_pin", ElementId: output, Negated: true));
+    }
+
     [Fact]
     public void Unknown_references_and_pins_are_refused_with_the_choices()
     {

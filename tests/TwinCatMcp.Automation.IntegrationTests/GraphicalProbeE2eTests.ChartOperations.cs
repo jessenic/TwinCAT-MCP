@@ -16,7 +16,8 @@ namespace TwinCatMcp.Automation.IntegrationTests;
 public sealed partial class GraphicalProbeE2eTests
 {
     /// <summary>A chart case: one or more tool calls (each built from the current body), and the check of the logic after.</summary>
-    private sealed record ChartCase(string Name, Func<ChartContext, Task<string>> Run, Func<string, string, string?> Check);
+    /// <summary>One case; with <paramref name="Refused"/> the server must refuse the edit with an error that contains it.</summary>
+    private sealed record ChartCase(string Name, Func<ChartContext, Task<string>> Run, Func<string, string, string?> Check, string? Refused = null);
 
     /// <summary>What a case needs to call the tools.</summary>
     private sealed record ChartContext(XaeShellSession Session, SafetyGate Safety, PlcProjectIndex Index, string Path, Func<Task<string>> Body);
@@ -106,7 +107,9 @@ public sealed partial class GraphicalProbeE2eTests
         new("cfc_set_pin negated", async c => await CfcTool(c, [Cfc("cfc_set_pin") with { ElementId = CfcId(await c.Body(), "box", "AND"), Pin = "1", Negated = true }]),
             Logic([" neg:"])),
         new("cfc_set_pin set", async c => await CfcTool(c, [Cfc("cfc_set_pin") with { ElementId = CfcId(await c.Body(), "output", "bQ"), Pin = "1", SetReset = "set" }]),
-            Logic(["set"])),
+            Logic(["set"]),
+            // 4024 stores the output pin as CFCInputPin and built a set written there as a plain assignment.
+            Refused: CfcBuilder.LegacyBuild ? "plain assignment" : null),
         new("cfc_set_text", async c => await CfcTool(c, [Cfc("cfc_set_text") with { ElementId = CfcId(await c.Body(), "output", "bOut1"), Text = "bOut3" }]),
             Logic(["out bOut3"], ["out bOut1"])),
         new("cfc_move", async c => await CfcTool(c, [Cfc("cfc_move") with { ElementId = CfcId(await c.Body(), "box", "AND"), X = 30, Y = 30 }]),
@@ -170,7 +173,7 @@ public sealed partial class GraphicalProbeE2eTests
         new("sfc_delete_step", async c => await SfcTool(c, [Sfc("sfc_delete_step") with { Step = "Run", ConfirmRemovals = true }]),
             Logic(["S:Init*", "T:bA"], ["S:Run", "T:bB"])),
         new("sfc_set_action_association N", async c => await SfcTool(c, [Sfc("sfc_set_action_association") with { Step = "Init", Action = "ActRun" }]),
-            Logic(["A:N ActRun"])),
+            Logic(["A:N  ActRun"])),
         new("sfc_set_action_association L with time", async c => await SfcTool(c, [Sfc("sfc_set_action_association") with { Step = "Init", Action = "ActRun", Qualifier = "L", Time = "T#2S" }]),
             Logic(["A:L T#2S ActRun"])),
         new("sfc_set_initial_step", async c => await SfcTool(c, [Sfc("sfc_set_initial_step") with { Step = "Run" }]),
@@ -210,7 +213,7 @@ public sealed partial class GraphicalProbeE2eTests
                 Assert.True((await session.WritePlcObjectCodeAsync(path + "^" + action, true, "bOut1 := TRUE;\r\n", false, "e2e", ct)).Succeeded);
             }
             await CallFromMainAsync(ct, pou);
-            await ResetAsync(session, path, baseBody, "the base", ct);
+            await ChartResetAsync(path, baseBody, "the base", ct);
             Assert.True((await session.SaveAllAsync("e2e", ct)).Succeeded);
             var baseBuild = await BuildProbeAsync(ct);
             Assert.True(baseBuild.Succeeded, $"the base of {pou} does not build: {CompilerLines(await BuildOutputErrorsAsync(ct))}");
@@ -228,21 +231,42 @@ public sealed partial class GraphicalProbeE2eTests
             {
                 if (restoreDeclaration is not null)
                     Assert.True((await session.WritePlcObjectCodeAsync(path, false, restoreDeclaration, false, "e2e", ct)).Succeeded);
-                await ResetAsync(session, path, stored, c.Name, ct);
+                await ChartResetAsync(path, stored, c.Name, ct);
                 string json;
                 try { json = await c.Run(context); }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { json = JsonSerializer.Serialize(new { Succeeded = false, Error = ex.Message }); }
-                var outcome = await CheckChartCaseAsync(pou, c.Name, json, c.Check, baseLogic, baseErrors, logicOf, ct);
+                var outcome = c.Refused is null
+                    ? await CheckChartCaseAsync(pou, c.Name, json, c.Check, baseLogic, baseErrors, logicOf, ct)
+                    : CheckRefusal(pou, c.Name, json, c.Refused);
                 if (outcome is not null)
                     failures.Add($"{pou} {c.Name}: {outcome}");
             }
             if (restoreDeclaration is not null)
                 Assert.True((await session.WritePlcObjectCodeAsync(path, false, restoreDeclaration, false, "e2e", ct)).Succeeded);
-            await ResetAsync(session, path, stored, "the end", ct);
+            await ChartResetAsync(path, stored, "the end", ct);
             completed = true;
         });
         Assert.True(completed, "the run ended early (a dialog or a crash); see log.txt");
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    /// <summary>
+    /// Puts a body back with the bare setter: a reset is test setup, not an edit, and the server refuses the structural
+    /// changes no probe has shown (removing a branch, for example), which a reset after a case makes.
+    /// </summary>
+    private async Task ChartResetAsync(string path, string body, string before, CancellationToken ct)
+    {
+        var written = await RawWriteAsync(path, body, ct);
+        Assert.True(written == "ok", $"reset before {before}: {written}");
+    }
+
+    private string? CheckRefusal(string pou, string name, string json, string expected)
+    {
+        var result = JsonDocument.Parse(json).RootElement;
+        var error = result.TryGetProperty("Error", out var e) ? e.GetString() ?? "" : "";
+        var refused = !(result.TryGetProperty("Succeeded", out var s) && s.GetBoolean()) && error.Contains(expected, StringComparison.Ordinal);
+        Row(pou, name, refused ? "refused as expected" : "NOT refused", "-", "-", error.Length > 300 ? error[..300] : error);
+        return refused ? null : $"expected a refusal containing '{expected}': {json}";
     }
 
     private async Task<string?> CheckChartCaseAsync(string pou, string name, string json, Func<string, string, string?> check, string baseLogic,
@@ -251,7 +275,9 @@ public sealed partial class GraphicalProbeE2eTests
         var result = JsonDocument.Parse(json).RootElement;
         var succeeded = result.TryGetProperty("Succeeded", out var s) && s.GetBoolean();
         var notes = result.TryGetProperty("Notes", out var n) && n.ValueKind == JsonValueKind.Array ? string.Join(" | ", n.EnumerateArray().Select(x => x.GetString())) : "";
-        var file = $"{pou}-{name.Replace(' ', '-').Replace('(', '-').Replace(')', '-')}";
+        // Short file names: XAE's export fails on paths near 260 characters.
+        var slug = new string(name.Select(ch => char.IsLetterOrDigit(ch) ? ch : '-').ToArray());
+        var file = $"{pou}-{(slug.Length > 28 ? slug[..28] : slug)}";
         Save($"{file}.result.json", json);
         if (!succeeded)
         {

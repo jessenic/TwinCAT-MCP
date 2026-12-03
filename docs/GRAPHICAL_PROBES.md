@@ -507,6 +507,12 @@ box texts, an unknown archive type, two pins with one Id, a connection to a pin 
 or selector whose texts do not name the structure. What XAE stores and builds unchanged is a warning. The CFC
 tests in `GraphicalValidatorTests` pin each row.
 
+**Operations.** `Cfc_operations_write_build_and_export` (`GraphicalProbeE2eTests.ChartOperations.cs`) runs every
+`edit_cfc_elements` operation, and `cfc_add_box` with a new instance through `edit_plc_object`, on both builds:
+each wrote, built with no new error, and exported with exactly the expected change. One exception: 3.1.4024.78
+stores an output element's pin as `CFCInputPin`, and a set written there was stored and built, but exported as a
+plain assignment. `cfc_set_pin` therefore refuses set and reset on that pin shape.
+
 ## 12. SFC: reactions to a written chart
 
 Probe `Sfc_reactions` in `GraphicalProbeE2eTests.CfcSfc.cs`, on 3.1.4026.27 and 3.1.4024.78, with the same
@@ -543,3 +549,14 @@ and action associations; elements moved into a new branch. A removed branch or j
 kind, and an element moved into another existing sequence are refused with the reason, because no probe showed
 them. `GraphicalProbeE2eTests.ChartOperations.cs` runs each `edit_sfc_chart` and `edit_cfc_elements` operation
 through the server on both builds: write, build, and an export before and after.
+
+## 13. FBD and LD element operations
+
+Test `Element_operations_write_build_and_export` in `GraphicalProbeE2eTests.ElementOperations.cs` runs each
+`edit_plc_network_elements` operation through the server on an FBD and an LD body: write, build, and an export
+before and after. On 3.1.4024.78 every FBD and LD case wrote, built and exported as expected, with one exception:
+in LD, a negation of a box input fed by another box is stored in the feeding box's Flags (the FBD encoding), and
+the 4024 LD export drops it. The editor says so in its notes; an edge there is refused.
+
+An FB output operand with no name keeps the POU out of the 4024 compile, so the base body on 4024 wires the TON's
+ET output to a variable. `NwlValidator` does not refuse such an operand yet.

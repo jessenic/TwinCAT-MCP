@@ -588,6 +588,8 @@ refused; what the stored body already has is a warning.
   composer whose texts are not the members and then the structure type, a selector whose
   texts are not the structure type and then the members (other orders or an empty type do
   not build or build other logic).
+- Refused, because 3.1.4024.78 builds it as a plain assignment: set or reset on an output
+  element whose pin is stored as `CFCInputPin` (the 4024 shape).
 - Refused unless confirmed: removing elements or connections (`allowRemoval` with the count
   from a dry run).
 - A warning, because XAE stores, builds and exports it unchanged: non-zero bounds of pins and

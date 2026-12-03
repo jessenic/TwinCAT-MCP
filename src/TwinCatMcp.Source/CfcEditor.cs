@@ -658,8 +658,11 @@ public static class CfcEditor
 
         private void CheckSetResetShape(XElement pin)
         {
+            // 3.1.4024.78 stores an output element's pin as CFCInputPin. XAE stored a set written there, built, and
+            // exported a plain assignment (docs/GRAPHICAL_PROBES.md, section 11): other logic, so it is refused.
             if (TypeOf(pin) != "CFCInputPinWithSetReset")
-                Unchecked.Add("set/reset on an output element stored as CFCInputPin (the 3.1.4024.78 shape): that build dropped set/reset on import, so XAE may not keep it.");
+                throw Error("set and reset need an output element whose pin is CFCInputPinWithSetReset. This body stores the pin as CFCInputPin " +
+                            "(the 3.1.4024.78 shape), and XAE builds a set or reset written there as a plain assignment. Make the output set or reset in XAE.");
         }
 
         // ---- connections ----
