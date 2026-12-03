@@ -207,14 +207,10 @@ public sealed partial class XaeShellSession
                         return Refuse($"The new {newFormat} body is not well-formed XML ({ex.Message}); nothing was written.");
                     }
 
-                    // No SFC sample has been checked yet, so there are no rules that would notice a lost step,
-                    // transition or embedded action. Until there are, an SFC body may only be written back unchanged.
-                    if (newFormat == "SFC" && !GraphicalXml.SameModel(previous, newText))
-                        return Refuse($"'{treePath}' is SFC. SFC bodies can only be written back unchanged for now: there are no checks yet that would notice a lost step, " +
-                                      "transition or embedded action. Change the SFC in XAE. Nothing was written.");
-
                     // Rules of the format (FBD/LD and CFC), checked on the stored and the new body: only what this
                     // write introduces is refused, so an unrelated edit of a body with a known oddity is possible.
+                    // SFC: there are no structural rules yet, so only attribute values of the stored chart may change
+                    // (SfcWriteRule); a write that adds or removes a step, transition or action is refused.
                     // The server repairs what it can derive in the inserted or changed parts, and refuses a body
                     // that lost networks, boxes, operands, inputs, CFC elements or connections unless the caller
                     // passed the removal count.

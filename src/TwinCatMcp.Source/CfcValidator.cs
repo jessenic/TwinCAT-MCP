@@ -37,8 +37,12 @@ public static class CfcValidator
     private static readonly Regex BoundsForm = new(@"^""(-?\d+), (-?\d+), (-?\d+), (-?\d+)""$", RegexOptions.CultureInvariant);
     private const string NoBounds = "\"0, 0, 0, 0\"";
 
-    /// <summary>Every rule the body breaks. <paramref name="declaration"/> (the POU's declaration) enables the instance check.</summary>
-    public static IReadOnlyList<GraphicalViolation> Validate(string body, string? declaration = null) => Collect(GraphicalXml.Parse(body), declaration);
+    /// <summary>
+    /// Every rule a body breaks that has no stored version (a new object, an import). <paramref name="declaration"/>
+    /// (the POU's declaration) enables the instance check. A connection to an Id that no object has is a warning here:
+    /// TwinCAT itself stores such dangling connections.
+    /// </summary>
+    public static IReadOnlyList<GraphicalViolation> Validate(string body, string? declaration = null) => Collect(GraphicalXml.Parse(body), declaration, fresh: true);
 
     /// <summary>Checks an edit: TypeList repair, differential validation, element and connection removal guard.</summary>
     public static GraphicalCheckResult Check(string? previousBody, string newBody, int? allowRemoval = null, string? declaration = null)
@@ -68,8 +72,8 @@ public static class CfcValidator
         }
 
         var body = repairs.Count > 0 ? GraphicalXml.Serialize(newRoot) : newBody;
-        var before = oldRoot is null ? [] : Collect(oldRoot, declaration);
-        var after = Collect(newRoot, declaration);
+        var before = oldRoot is null ? [] : Collect(oldRoot, declaration, fresh: false);
+        var after = Collect(newRoot, declaration, fresh: oldRoot is null);
         return GraphicalRules.Result(body, before, after, repairs, Removal(oldRoot, newRoot, allowRemoval));
     }
 
@@ -78,7 +82,9 @@ public static class CfcValidator
     private static List<XElement> Items(XElement? root)
         => Field(Field(Data(root), "Items"), "InnerList") is { Name.LocalName: "l2" } list ? list.Elements("o").ToList() : [];
 
-    private static List<GraphicalViolation> Collect(XElement root, string? declaration)
+    /// <param name="fresh">No stored body exists: a connection that dangles (its pin Id belongs to no object) is only a
+    /// warning, because TwinCAT stores such connections itself. In an edit it is refused when the edit introduces it.</param>
+    private static List<GraphicalViolation> Collect(XElement root, string? declaration, bool fresh)
     {
         var found = new List<GraphicalViolation>();
         var hashes = new Dictionary<XElement, string>();
@@ -88,11 +94,14 @@ public static class CfcValidator
         {
             if (!hashes.TryGetValue(owner, out var hash))
                 hashes[owner] = hash = ContentHash(owner);
-            found.Add(new GraphicalViolation(rule, action, Describe(owner) is { Length: > 0 } d ? d : "body", message)
+            var element = Describe(owner);
+            found.Add(new GraphicalViolation(rule, action, element.Length > 0 ? element : "body", message)
             {
                 Path = PathOf(owner, data) + (suffix is null ? "" : "/" + suffix),
                 Detail = detail,
                 Content = hash,
+                // A connection is named by its pins; a changed pin is already in the detail of the violation.
+                Subject = TypeOf(owner) == "CFCConnection" ? "connection" : GraphicalViolation.SubjectOf(element),
             });
         }
 
@@ -163,6 +172,10 @@ public static class CfcValidator
                 outputs.TryAdd(pinId, elementOf.GetValueOrDefault(o, -1));
         }
 
+        var allIds = data.Descendants("v").Where(v => (string?)v.Attribute("n") == "Id").Select(ValueOf).ToHashSet(StringComparer.Ordinal);
+        bool Dangles(string pinId) => !allIds.Contains(pinId);
+        GraphicalRuleAction ConnectionAction(string pinId) => fresh && Dangles(pinId) ? GraphicalRuleAction.Warn : GraphicalRuleAction.Enforce;
+
         var connected = new Dictionary<string, XElement>(StringComparer.Ordinal);
         for (var i = 0; i < items.Count; i++)
         {
@@ -173,11 +186,11 @@ public static class CfcValidator
                     var source = FieldValue(item, "SourcePinId") ?? "";
                     var dest = FieldValue(item, "DestPinId") ?? "";
                     if (!outputs.TryGetValue(source, out var from))
-                        Add("connection", GraphicalRuleAction.Enforce, item, "source " + source,
-                            $"the connection starts at {source}, which is not an output pin{(inputs.ContainsKey(source) ? " (it is an input pin)" : "")}.");
+                        Add("connection", ConnectionAction(source), item, "source " + source,
+                            $"the connection starts at {source}, which is not an output pin{(inputs.ContainsKey(source) ? " (it is an input pin)" : Dangles(source) ? " (no object has this Id)" : "")}.");
                     if (!inputs.TryGetValue(dest, out var to))
-                        Add("connection", GraphicalRuleAction.Enforce, item, "dest " + dest,
-                            $"the connection ends at {dest}, which is not an input pin{(outputs.ContainsKey(dest) ? " (it is an output pin)" : "")}.");
+                        Add("connection", ConnectionAction(dest), item, "dest " + dest,
+                            $"the connection ends at {dest}, which is not an input pin{(outputs.ContainsKey(dest) ? " (it is an output pin)" : Dangles(dest) ? " (no object has this Id)" : "")}.");
                     else if (connected.TryGetValue(dest, out var other))
                         Add("one-per-input", GraphicalRuleAction.Enforce, item, dest,
                             $"input pin {dest} already has a connection ({Describe(other)}); an input takes one connection.");
@@ -237,6 +250,8 @@ public static class CfcValidator
             "CFCInputElement" => $"input {TextOf(o)}{id}",
             "CFCOutputElement" => $"output {TextOf(o)}{id}",
             "CFCReturnElement" => $"return{id}",
+            "CFCJumpElement" => $"jump {TextOf(o)}{id}",
+            "CFCLabelElement" => $"label {TextOf(o)}{id}",
             "CFCCommentElement" => $"comment{id}",
             "CFCConnection" => $"connection {FieldValue(o, "SourcePinId")} -> {FieldValue(o, "DestPinId")}{id}",
             null => o.Name.LocalName == "TypeList" ? "TypeList" : $"<{o.Name.LocalName}>",

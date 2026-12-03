@@ -70,9 +70,6 @@ public static class NwlValidator
 
     private static readonly HashSet<string> CallTypes = new(StringComparer.Ordinal) { "FunctionBlock", "Function", "Program", "Action", "Method", "Conversion", "None" };
 
-    /// <summary>Flag bits with a known meaning: 1 negated, 2 set/reset, 16 and 32 edges.</summary>
-    private const int KnownFlagBits = 1 | 2 | 16 | 32;
-
     /// <summary>Ids from 1 to this value are checked for uniqueness; -1L and the sentinels at the top of the range are not.</summary>
     private const long MaxCheckedId = 1_000_000_000;
 
@@ -142,6 +139,7 @@ public static class NwlValidator
         var lcs = ByContent();
         if (oldNets.Count != newNets.Count)
             return lcs;
+        // A pure reorder costs 0 by content (every network is matched or moved), so it is never read as a removal.
         var positional = Build(Enumerable.Range(0, newNets.Count).Select(i => (int?)i).ToArray(), []);
         return Cost(positional) < Cost(lcs) ? positional : lcs;
 
@@ -186,15 +184,35 @@ public static class NwlValidator
                 else j++;
             }
 
-            // Between two matched networks, the unmatched old and new ones are paired in order (changed); the rest
-            // of the old ones are deleted, the rest of the new ones inserted.
+            // A network outside the common sequence whose content is unchanged moved: it keeps its old network.
             var newToOld = new int?[m];
+            var movedOld = new HashSet<int>();
+            var movedNew = new HashSet<int>();
+            var matchedOld = pairs.Select(p => p.Old).ToHashSet();
+            var matchedNew = pairs.Select(p => p.New).ToHashSet();
+            for (var j = 0; j < m; j++)
+            {
+                if (matchedNew.Contains(j))
+                    continue;
+                for (var i = 0; i < n; i++)
+                {
+                    if (matchedOld.Contains(i) || movedOld.Contains(i) || oldHash[i] != newHash[j])
+                        continue;
+                    newToOld[j] = i;
+                    movedOld.Add(i);
+                    movedNew.Add(j);
+                    break;
+                }
+            }
+
+            // Between two matched networks, the other unmatched old and new ones are paired in order (changed); the
+            // rest of the old ones are deleted, the rest of the new ones inserted.
             var deleted = new List<int>();
             var (lastOld, lastNew) = (-1, -1);
             foreach (var (o, nw) in pairs.Append((n, m)))
             {
-                var olds = Enumerable.Range(lastOld + 1, o - lastOld - 1).ToList();
-                var news = Enumerable.Range(lastNew + 1, nw - lastNew - 1).ToList();
+                var olds = Enumerable.Range(lastOld + 1, o - lastOld - 1).Where(i => !movedOld.Contains(i)).ToList();
+                var news = Enumerable.Range(lastNew + 1, nw - lastNew - 1).Where(j => !movedNew.Contains(j)).ToList();
                 for (var x = 0; x < Math.Min(olds.Count, news.Count); x++)
                     newToOld[news[x]] = olds[x];
                 deleted.AddRange(olds.Skip(news.Count));
@@ -399,21 +417,27 @@ public static class NwlValidator
             var shorter = before.Inputs.Where(b => after.Inputs.TryGetValue(b.Key, out var now) && now.Count < b.Value.Count).ToList();
             foreach (var (path, (name, inputs)) in shorter)
                 parts.Add($"box {name} at {path}: {inputs} -> {after.Inputs[path].Count} inputs");
+            var lostFlags = GraphicalRemovalReport.Lost(before.Flags, after.Flags);
+            if (lostFlags.Count > 0)
+                parts.Add($"no longer there: {GraphicalRemovalReport.Names(lostFlags)}");
+            var cutTexts = TextCuts(oldNets[alignment.NewToOld[j]!.Value], newNets[j]);
+            parts.AddRange(cutTexts);
             if (parts.Count == 0)
                 continue;
-            count += boxDrop + operandDrop + shorter.Count;
+            count += boxDrop + operandDrop + shorter.Count + lostFlags.Count + cutTexts.Count;
             items.Add($"network {j + 1}{TitleOf(newNets[j])}: {string.Join("; ", parts)}");
         }
         return GraphicalRemovalReport.From(count, items, requested, allowRemoval);
     }
 
-    private sealed record Measures(List<string> Boxes, List<string> Operands, Dictionary<string, (string Name, int Count)> Inputs);
+    private sealed record Measures(List<string> Boxes, List<string> Operands, Dictionary<string, (string Name, int Count)> Inputs, List<string> Flags);
 
     private static Measures Measure(XElement network)
     {
         var boxes = new List<string>();
         var operands = new List<string>();
         var inputs = new Dictionary<string, (string, int)>(StringComparer.Ordinal);
+        var flags = new List<string>();
         foreach (var o in network.Descendants("o"))
         {
             switch (TypeOf(o))
@@ -426,9 +450,63 @@ public static class NwlValidator
                 case "Operand" when (string?)o.Attribute("n") != "Instance":
                     operands.Add(Unquote(FieldValue(o, "Operand")).Trim());
                     break;
+                case "Flags" when FlagsValue(o) is var value and not 0 && FlagOwner(o, network) is { } owner:
+                    flags.AddRange(FlagMeanings(value, o).Select(meaning => $"{meaning} on {owner}"));
+                    break;
             }
         }
-        return new Measures(boxes, operands, inputs);
+        return new Measures(boxes, operands, inputs, flags);
+    }
+
+    /// <summary>What a Flags object belongs to, for the removal report: an operand by name, a box, an input of a box, an assignment.</summary>
+    private static string? FlagOwner(XElement flagsObject, XElement network)
+    {
+        if (flagsObject.Parent is { Name.LocalName: "l2" } list && (string?)list.Attribute("n") == "InputFlags" && list.Parent is { } box)
+            return $"input {list.Elements().TakeWhile(e => e != flagsObject).Count() + 1} of box {BoxName(box)}";
+        return flagsObject.Parent switch
+        {
+            { } operand when TypeOf(operand) == "Operand" => Unquote(FieldValue(operand, "Operand")).Trim() is { Length: > 0 } name ? name : "an open operand",
+            { } node when TypeOf(node) == "BoxTreeBox" => $"box {BoxName(node)}",
+            { } assign when TypeOf(assign) == "BoxTreeAssign" => $"assignment at {PathOf(assign, network)}",
+            _ => null,
+        };
+    }
+
+    /// <summary>The meanings a flag value carries (bits TwinCAT ignores are left out).</summary>
+    private static IEnumerable<string> FlagMeanings(int flags, XElement flagsObject)
+    {
+        switch (flags & NwlFlags.ModifierMask)
+        {
+            case NwlFlags.Negated: yield return "negation"; break;
+            case NwlFlags.Set: yield return "set"; break;
+            case NwlFlags.Reset: yield return "reset"; break;
+        }
+        if (IsCoilFlags(flagsObject))
+        {
+            if ((flags & NwlFlags.Jump) != 0) yield return "jump";
+            if ((flags & NwlFlags.Return) != 0) yield return "return";
+        }
+        if ((flags & NwlFlags.RisingEdgeBit) != 0) yield return "rising edge";
+        if ((flags & NwlFlags.FallingEdgeBit) != 0) yield return "falling edge";
+        if ((flags & ~NwlFlags.KnownBits) is var unknown and not 0) yield return $"flag bits {unknown}";
+    }
+
+    /// <summary>A title, comment or label that the edit cleared, or a comment cut to less than half of its length.</summary>
+    private static List<string> TextCuts(XElement before, XElement after)
+    {
+        var cuts = new List<string>();
+        foreach (var field in new[] { "Title", "Comment", "Label" })
+        {
+            var old = Unquote(FieldValue(before, field)).Trim();
+            var now = Unquote(FieldValue(after, field)).Trim();
+            if (old.Length == 0 || old == now)
+                continue;
+            if (now.Length == 0)
+                cuts.Add($"{field.ToLowerInvariant()} '{Shorten(old)}' cleared");
+            else if (field == "Comment" && now.Length * 2 < old.Length && old.Length - now.Length >= 20)
+                cuts.Add($"comment cut from {old.Length} to {now.Length} characters");
+        }
+        return cuts;
     }
 
     private static string BoxName(XElement box)
@@ -468,7 +546,8 @@ public static class NwlValidator
             // The path starts below the network, so it does not depend on the network's position.
             var stop = network is { } i ? networks[i] : null;
             var where = network is { } n ? $"network {n + 1}{TitleOf(networks[n])}" : "body";
-            if (Describe(owner) is { Length: > 0 } element)
+            var element = Describe(owner);
+            if (element.Length > 0)
                 where += ", " + element;
             if (!_hashes.TryGetValue(owner, out var hash))
                 _hashes[owner] = hash = ContentHash(owner);
@@ -478,6 +557,7 @@ public static class NwlValidator
                 Path = PathOf(owner, stop) +(pathSuffix is null ? "" : "/" + pathSuffix),
                 Detail = detail,
                 Content = hash,
+                Subject = GraphicalViolation.SubjectOf(element),
             });
         }
     }
@@ -568,16 +648,46 @@ public static class NwlValidator
                 CheckBox(o, c);
                 break;
             case "Operand" when o.Parent is { Name.LocalName: "l2" } list && (string?)list.Attribute("n") == "OutputItems":
-                if (FieldValue(o, "LValue") != "true")
-                    c.Add("lvalue", GraphicalRuleAction.Enforce, o, "", $"the output operand {Unquote(FieldValue(o, "Operand"))} has LValue={FieldValue(o, "LValue") ?? "null"}; outputs are written, so it must be true.");
+                // The editor writes LValue=true on outputs. The PLCopen import writes false, and such a body compiles
+                // (docs/GRAPHICAL_PROBES.md, section 6). So this is only a note when an edit introduces it.
+                if (FieldValue(o, "LValue") != "true" && Unquote(FieldValue(o, "Operand")).Trim().Length > 0)
+                    c.Add("lvalue", GraphicalRuleAction.WarnWhenIntroduced, o, "",
+                        $"the output operand {Unquote(FieldValue(o, "Operand"))} has LValue={FieldValue(o, "LValue") ?? "null"}; the editor writes true. TwinCAT compiles it either way.");
                 break;
             case "Flags":
-                if (int.TryParse(FieldValue(o, "Flags"), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var flags) && (flags & ~KnownFlagBits) != 0)
-                    c.Add("flag-bits", GraphicalRuleAction.Warn, o, flags.ToString(CultureInfo.InvariantCulture),
-                        $"Flags {flags} has bits whose meaning is not known (known: 1 negated, 2 set/reset, 16 and 32 edges).");
+                if (int.TryParse(FieldValue(o, "Flags"), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var flags))
+                    CheckFlagBits(o, flags, c);
                 break;
         }
     }
+
+    /// <summary>
+    /// The Flags bits as measured on XAE (<see cref="NwlFlags"/>): bits 4 (jump) and 8 (return) act only on a coil,
+    /// and TwinCAT ignores them elsewhere, like bit 64 everywhere. Any other bit is unknown.
+    /// </summary>
+    private static void CheckFlagBits(XElement flagsObject, int flags, Collector c)
+    {
+        var text = flags.ToString(CultureInfo.InvariantCulture);
+        if ((flags & ~NwlFlags.KnownBits) != 0)
+            c.Add("flag-bits", GraphicalRuleAction.Warn, flagsObject, text,
+                $"Flags {flags} has bits whose meaning is not known (known: 1 negated, 2 set, 3 reset, 4 jump and 8 return on a coil, 16 rising and 32 falling edge).");
+        var coil = IsCoilFlags(flagsObject);
+        var ignored = (flags & NwlFlags.IgnoredBit) | (coil ? 0 : flags & (NwlFlags.Jump | NwlFlags.Return));
+        if (ignored != 0)
+            c.Add("flag-bits", GraphicalRuleAction.WarnWhenIntroduced, flagsObject, "ignored " + text,
+                $"Flags {flags}: TwinCAT ignores bit(s) {ignored} here{(coil ? "" : "; jump (4) and return (8) act only on a coil")}.");
+        if (coil && (flags & (NwlFlags.Jump | NwlFlags.Return)) == (NwlFlags.Jump | NwlFlags.Return))
+            c.Add("flag-bits", GraphicalRuleAction.Warn, flagsObject, "jump-return " + text,
+                $"Flags {flags} makes the coil a jump (4) and a return (8) at once; use one of the two.");
+    }
+
+    /// <summary>The Flags object of a coil: an operand in the OutputItems of an assignment node.</summary>
+    private static bool IsCoilFlags(XElement flagsObject)
+        => (string?)flagsObject.Attribute("n") == "Flags" && flagsObject.Parent is { } operand && IsCoil(operand);
+
+    internal static bool IsCoil(XElement operand)
+        => TypeOf(operand) == "Operand" && operand.Parent is { Name.LocalName: "l2" } list && (string?)list.Attribute("n") == "OutputItems" &&
+           list.Parent is { } outputList && TypeOf(outputList) == "OutputItemList" && outputList.Parent is { } owner && TypeOf(owner) == "BoxTreeAssign";
 
     /// <summary>The types an object may have where it stands, or null where the validator has no rule.</summary>
     private static string[]? ExpectedTypes(XElement o)
@@ -661,16 +771,17 @@ public static class NwlValidator
                     $"{inputs.Count} input(s) in InputItems but only {flags.Count} entr{(flags.Count == 1 ? "y" : "ies")} in InputFlags; the negation flags no longer line up with the inputs.");
             for (var i = 0; i < Math.Min(flags.Count, inputs.Count); i++)
             {
+                // The low two bits are one field: 1 negated, 2 set, 3 reset.
                 var slot = FlagsValue(flags[i]);
                 var own = OwnFlags(inputs[i]);
-                if ((slot & 1) == 0 || (own & 1) == 0)
+                if ((slot & NwlFlags.ModifierMask) == 0 || (own & NwlFlags.ModifierMask) == 0)
                     continue;
-                if (slot == 1 && own == 1)
+                if (slot == NwlFlags.Negated && own == NwlFlags.Negated)
                     c.Add("double-negation", GraphicalRuleAction.Enforce, box, i.ToString(CultureInfo.InvariantCulture),
                         $"input {i + 1} is negated twice: in InputFlags and in the input's own Flags. Use one of the two.");
                 else
                     c.Add("negation-both", GraphicalRuleAction.Warn, box, i.ToString(CultureInfo.InvariantCulture),
-                        $"input {i + 1} has negation bits both in InputFlags ({slot}) and in its own Flags ({own}).");
+                        $"input {i + 1} has a negation, set or reset both in InputFlags ({slot}) and in its own Flags ({own}).");
             }
         }
 
@@ -777,10 +888,40 @@ public static class NwlValidator
             var label = Unquote(FieldValue(networks[i], "Label")).Trim();
             if (label.Length == 0)
                 continue;
+            // A duplicate label fails the build (C0116) on 3.1.4024 and 3.1.4026. Projects that build hold label
+            // texts that are not identifiers ("//text with spaces") twice, so only an identifier is enforced.
             if (seen.TryGetValue(label, out var other))
-                c.Add("label", GraphicalRuleAction.Warn, networks[i], label, $"label '{label}' is also the label of network {other + 1}.");
+            {
+                var identifier = System.Text.RegularExpressions.Regex.IsMatch(label, "^[A-Za-z_][A-Za-z0-9_]*$");
+                c.Add("label", identifier ? GraphicalRuleAction.Enforce : GraphicalRuleAction.Warn, networks[i], label,
+                    identifier
+                        ? $"label '{label}' is also the label of network {other + 1}; TwinCAT does not build a duplicate label (C0116)."
+                        : $"label '{label}' is also the label of network {other + 1}. It is not an identifier, so no jump can use it.");
+            }
             else
+            {
                 seen[label] = i;
+            }
+        }
+
+        // A jump is a coil with flag 4 whose operand names the label. A jump to a label that does not exist fails the
+        // build (C0117). A coil with 4 and 8 together is reported by the flag rule.
+        foreach (var network in networks)
+        {
+            if (FieldValue(network, "OutCommented") == "true")
+                continue;
+            foreach (var operand in network.Descendants("o").Where(IsCoil))
+            {
+                var flags = FlagsValue(Field(operand, "Flags"));
+                if ((flags & (NwlFlags.Jump | NwlFlags.Return)) != NwlFlags.Jump)
+                    continue;
+                var target = Unquote(FieldValue(operand, "Operand")).Trim();
+                if (!seen.ContainsKey(target))
+                    c.Add("jump-target", GraphicalRuleAction.Enforce, operand, target,
+                        target.Length == 0
+                            ? "the jump (coil flag 4) names no label; TwinCAT does not build it (C0117)."
+                            : $"the jump (coil flag 4) goes to label '{target}', which no network has; TwinCAT does not build it (C0117).");
+            }
         }
     }
 

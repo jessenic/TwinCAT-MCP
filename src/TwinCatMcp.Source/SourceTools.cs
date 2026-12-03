@@ -43,7 +43,7 @@ public static class SourceTools
         "For FBD, LD, SFC and CFC bodies, ImplementationLanguage names the language and ImplementationView renders the logic as ST-like text " +
         "(networks as statements, S=/R= for set/reset coils, NOT for negated inputs, outputs and coils, CFC as statements in execution order); pass includeGraphicalXml=true for the stored XML. " +
         "A value the view does not show is listed in a closing (* NOT RENDERED: ... *) line with its field and network, and NotRenderedCount counts them; " +
-        "edges (R_EDGE/F_EDGE) carry (* meaning unverified *) until confirmed. " +
+        "Edges are R_EDGE(...)/F_EDGE(...), a jump coil is IF ... THEN JMP label; END_IF; and a return coil IF ... THEN RETURN; END_IF; (flag meanings measured on TwinCAT 3.1.4024 and 3.1.4026). " +
         "Every graphical read returns Body: BodyHash (SHA-256 of the canonical form), BodyChars, MinifiedChars, NetworkCount and per network Id, Hash, Chars and Title. " +
         "Large diagrams: minifyGraphicalXml=true drops the layout whitespace (about half the size), toFile=true writes declaration and implementation to files and " +
         "returns path, size and SHA-256, listNetworks=true lists an FBD/LD body's networks and network='3' (number, title or label) returns one network only. " +

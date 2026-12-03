@@ -81,14 +81,18 @@ That shows it does not fail on them; it does not show that every view is right.
 
 What the view shows:
 
-- Flags, the same in every position: a negated operand is `NOT x`; an input negated on the
-  box (the box's `InputFlags` list, one entry per input) is `NOT (...)` on that input; a
-  negated box output is `NOT (...)` around the box. A stored value (the last coil of a
-  network, a coil in the middle of it, a box output written to a variable) is `:=`,
-  `:= NOT (...)`, `S=` or `R=`. Edge bits 16 and 32 are shown as `R_EDGE(...)` and
-  `F_EDGE(...)` with `(* meaning unverified *)`, because which bit is which has not been
-  confirmed against XAE yet. A negation on an assignment node carries the same marker. Any
-  other bit is shown as `(* UNKNOWN FLAGS n *)`.
+- Flags, as measured on TwinCAT 3.1.4024.78 and 3.1.4026.27 (see
+  [GRAPHICAL_PROBES.md](GRAPHICAL_PROBES.md)). The low two bits are one field: 1 negated,
+  2 set, 3 reset. A negated operand is `NOT x`; an input negated on the box (the box's
+  `InputFlags` list, one entry per input) is `NOT (...)` on that input; a negated box output
+  or assignment node is `NOT (...)` around it. A stored value (the last coil of a network, a
+  coil in the middle of it, a box output written to a variable) is `:=`, `:= NOT (...)`,
+  `S=` or `R=`. Set or reset on a value that is read is marked `(* S *)` or `(* R *)`. Bit 16
+  is `R_EDGE(...)` and bit 32 is `F_EDGE(...)`. On a coil, bit 4 is a jump to the label the
+  operand names, `IF x THEN JMP lbl; END_IF;`, and bit 8 is a return,
+  `IF x THEN RETURN; END_IF;`. TwinCAT ignores bits 4 and 8 in every other place and bit 64
+  everywhere; the view says so with `(* FLAGS n ignored by TwinCAT here *)`. Any other bit
+  is shown as `(* UNKNOWN FLAGS n *)`.
 - Open inputs keep their place: `SEL(bG, <open>, nB)`, `(<open> - nB)`. Open named inputs
   of a function block call are left out. A coil without a value is `x := (* open *);`.
 - A method result is `_rN := fbAxis.Start(...)`; extra function and method outputs are bound
@@ -96,8 +100,9 @@ What the view shows:
   `_rungN := ...;`. Operand text that is an expression is put in parentheses.
 - A commented-out network has every line prefixed with `// `. IL lines are shown.
 - CFC: negated output pins, `S=`/`R=` output elements, function boxes with no or several
-  consumers as `_bN := F(...)`, feedback as `_bN (* feedback, previous cycle *)`, and
-  `(* WARNING ... *)` lines for duplicate pin Ids and double connections.
+  consumers as `_bN := F(...)`, feedback as `_bN (* feedback, previous cycle *)`, a jump as
+  `JMP lbl;` (or `IF x THEN JMP lbl; END_IF`), a label as `lbl:`, and `(* WARNING ... *)`
+  lines for duplicate pin Ids and double connections.
 - A box whose `InputFlags` list (also an empty one) differs in length from its inputs gets a
   `(* WARNING ... *)` line in its network. Element kinds without a rendering are shown as
   `(* unrendered <type> *)`. Views longer than 400,000 characters are cut with a notice.
@@ -167,29 +172,38 @@ cannot be replaced this way.
 
 Every graphical write (`write_plc_object_implementation` with an FBD, LD or CFC body, and
 `edit_plc_object_network`) is checked against the rules TwinCAT's own bodies follow, before
-anything is written. SFC bodies have no rules yet: no SFC sample has been checked, so a
-lost step, transition or embedded action would not be noticed. Until there are rules, a
-write of an SFC body is refused unless it is the same model as the stored body (an
-identity write). Change an SFC in XAE.
+anything is written. SFC bodies have no structural rules yet, so a lost step, transition
+or embedded action would not be noticed. An SFC write may therefore change only the values
+of attributes in the stored chart (a step name, a transition condition, a flag). Each
+change is listed in `Warnings`. A body that adds or removes a step, transition, branch,
+jump or action, or changes an Id or the `TypeList`, is refused. Change the structure of
+an SFC in XAE.
 
 - FBD/LD: the archive structure and the object types, the fields each type stores, value
   formats, list typing (`cet` on a list of one type, `t` on every item of a mixed list), the
   `TypeList`, unique item Ids, demux `VarId`s and `BranchCounter`, box flags, `EN`, call
-  type and box type, function block instances, labels, and the `InputFlags` list: it is null
-  or has at least one entry per input, otherwise the negations move to other inputs while
-  the XML stays valid and the build passes. The count of `InputParam` names is not checked.
+  type and box type, function block instances, and the `InputFlags` list: it is null or has
+  at least one entry per input. XAE stores a shorter list, but the POU then drops out of the
+  compile and out of the PLCopen export. A label that is an identifier must be unique
+  (TwinCAT does not build a duplicate, C0116), and a jump coil must name a label that a
+  network has (C0117). `LValue=false` on an output is only a note: the editor writes
+  `true`, the PLCopen import writes `false`, and both compile. The count of `InputParam`
+  names is not checked.
 - CFC: the element list, Bounds, unique Ids, connections that point at existing pins, one
   connection per input, box pin texts and the `TypeList`. Feedback loops and (with the
   declaration) unknown instances are warnings; overlapping elements are a warning when the
-  edit makes them overlap.
+  edit makes them overlap. A body with no stored version (a new object, a native import)
+  may hold connections to an Id that no object has, as TwinCAT stores them: that is a
+  warning there.
 
 The check is differential. The rules run on the stored body and on the new one, and only a
 violation the edit introduces refuses the write. A violation the stored body already had
 comes back in `Warnings` ("Already in the stored body"), so a legacy fault never blocks an
 unrelated edit. A violation is identified by its network and its place in the network, and
-by content when the element moved. A second violation on an element that already has one
-is new and is refused. `allowInputFlagMismatch=true` turns a refused `InputFlags` finding
-into a warning.
+by content when the element moved. The element must also keep its kind and name: different
+logic written at the same place does not inherit the old faults. A second violation on an
+element that already has one is new and is refused. `allowInputFlagMismatch` no longer
+has an effect: a short `InputFlags` list is always refused.
 
 Some faults are repaired instead, and only in the networks the edit inserts or changes:
 list typing, the `TypeList` (types added and unused types removed, from the archive type
@@ -197,7 +211,10 @@ catalog), Ids and demux `VarId`s already used elsewhere in the body, and `Branch
 Each repair is listed in `Repairs`.
 
 Removal guard: a write that drops a network, a box or an operand from a network, an input
-of a box, or a CFC element or connection is refused. `Removals` names what would go, by
+of a box, a negation, set, reset, edge, jump or return flag, or a CFC element or connection
+is refused. So is a write that clears a network's title, comment or label, or cuts a
+comment to less than half of its length. A network that only moved to another place is
+not a removal. `Removals` names what would go, by
 network and operand name, and `RemovalCount` is the number to pass as `allowRemoval` when
 the removal is intended; a dry run reports both. A network deleted with
 `edit_plc_object_network` `operation=delete` is the requested removal and needs no
@@ -211,8 +228,8 @@ Status by language:
 | Language | Write |
 |---|---|
 | FBD, LD | Rules, repairs and removal guard as above; single networks with `edit_plc_object_network` |
-| CFC | Ids, connections, box texts, `TypeList` and removal guard. What XAE means by execution order and by some element kinds is not confirmed yet; build after a write |
-| SFC | Identity writes only |
+| CFC | Ids, connections, box texts, `TypeList` and removal guard. Execution order is the position in the element list (measured). The composer, selector and connection mark were not captured; build after a write |
+| SFC | Attribute values of the stored chart only (step names, transition conditions); no structural change |
 
 A write changes the IDE's project. Run `save_project` to put it on disk.
 
@@ -743,6 +760,22 @@ after `Automation:OpenTimeoutSeconds` (default 300 s), the tool returns a timeou
 while the open keeps running; `get_project_status` then answers "(still opening)" at once. If it never
 finishes, `disconnect_xae_shell terminate=true` kills the XAE this server launched (unsaved changes in it are
 lost) and frees the session. An attached XAE is never terminated.
+
+## Behaviour changes after 0.6.0
+
+These change what existing callers get:
+
+- `export_plc_object` refuses an existing target file unless `overwrite=true`. The C#
+  overload without the option still replaces the file, as before.
+- `read_plc_object_code` and `read_pou_source` do not return a whole graphical body above
+  50,000 characters inline. `Implementation` is then null and `Notice` says how to read it
+  (by network, minified or as a file); `inlineLargeBody=true` returns it inline.
+- An SFC write may change only attribute values of the stored chart (before: any body).
+- `allowInputFlagMismatch` has no effect: a short `InputFlags` list is always refused.
+- The view of FBD/LD shows jumps and returns as `JMP` and `RETURN` and drops the
+  `(* meaning unverified *)` marker on edges.
+- A duplicate label and a jump without its label are refused; `LValue=false` on an output
+  is no longer refused.
 
 ## Results, dry runs and persistence
 

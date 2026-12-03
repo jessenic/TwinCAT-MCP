@@ -86,7 +86,6 @@ public sealed class NwlValidatorTests
         { "EN without EN name", "en", r => BodyEdit.Field(BodyEdit.Box(r, "AND"), "EN").Value = "true" },
         { "function block without instance", "fb-instance", r => BodyEdit.Field(BodyEdit.Field(BodyEdit.Box(r, "TON"), "Instance"), "IsInstance").Value = "false" },
         { "snippet flag", "st-snippet", r => BodyEdit.Field(BodyEdit.Box(r, "AND"), "ProvidesSTSnippet").Value = "true" },
-        { "output operand not an lvalue", "lvalue", r => BodyEdit.Field(BodyEdit.Operand(r, "bQ1"), "LValue").Value = "false" },
         { "InputFlags shorter than inputs", "input-flags", r => BodyEdit.List(BodyEdit.Box(r, "TON"), "InputFlags").Elements().Last().Remove() },
         { "double negation", "double-negation", r => BodyEdit.Field(BodyEdit.Field(BodyEdit.Operand(r, "bB"), "Flags"), "Flags").Value = "1" },
     };
@@ -139,9 +138,7 @@ public sealed class NwlValidatorTests
         var body = Base();
         var mutated = Edit(body, r =>
         {
-            BodyEdit.Field(BodyEdit.Field(BodyEdit.Operand(r, "bQ1"), "Flags"), "Flags").Value = "8";                  // unknown flag bit
-            BodyEdit.Field(BodyEdit.Networks(r)[1], "Label").Value = "\"L1\"";
-            BodyEdit.Field(BodyEdit.Networks(r)[2], "Label").Value = "\"L1\"";                                            // duplicate label
+            BodyEdit.Field(BodyEdit.Field(BodyEdit.Operand(r, "bQ1"), "Flags"), "Flags").Value = "128";                // unknown flag bit
             BodyEdit.Field(BodyEdit.Field(BodyEdit.Box(r, "TON"), "Instance"), "Type").ReplaceWith(XElement.Parse("<v n=\"Type\">\"TOF\"</v>"));
             BodyEdit.Field(BodyEdit.Box(r, "OR"), "BoxType").Value = "\"XOR\"";                                           // CallType Or with XOR
             BodyEdit.Field(BodyEdit.Objects(r, "NWLImplementationObject").First(), "BranchCounter").Value = "0";
@@ -151,8 +148,7 @@ public sealed class NwlValidatorTests
         // The edit lowered BranchCounter below the VarIds, so it is raised again.
         Assert.Contains(check.Repairs, r => r.StartsWith("BranchCounter raised from 0 to 1", StringComparison.Ordinal));
         var text = string.Join("\n", check.Warnings);
-        Assert.Contains("Flags 8", text);
-        Assert.Contains("label 'L1'", text);
+        Assert.Contains("Flags 128", text);
         Assert.Contains("TOF", text);
         Assert.Contains("CallType Or goes with box type OR", text);
         Assert.DoesNotContain("negated twice", text);
@@ -277,15 +273,30 @@ public sealed class NwlValidatorTests
         Assert.DoesNotContain("WARNING", GraphicalCodeRenderer.Render(none));
     }
 
+    /// <summary>
+    /// XAE stores a short InputFlags list, but the POU then drops out of the compile and the export
+    /// (docs/GRAPHICAL_PROBES.md, section 2), so the old override no longer writes it.
+    /// </summary>
     [Fact]
-    public void The_InputFlags_override_writes_with_a_warning()
+    public void A_short_InputFlags_list_is_refused_even_with_the_old_override()
     {
         var body = Base();
         var mutated = Edit(body, r => BodyEdit.List(BodyEdit.Box(r, "TON"), "InputFlags").Elements().Last().Remove());
-        Assert.Contains("allowInputFlagMismatch", GraphicalWriteGuard.Check(body, mutated).Refusal);
-        var allowed = GraphicalWriteGuard.Check(body, mutated, allowInputFlagMismatch: true);
-        Assert.Null(allowed.Refusal);
-        Assert.Contains(allowed.Warnings, w => w.StartsWith("Accepted as requested", StringComparison.Ordinal));
+        Assert.Contains("drop out of the compile", GraphicalWriteGuard.Check(body, mutated).Refusal);
+        var overridden = GraphicalWriteGuard.Check(body, mutated, allowInputFlagMismatch: true);
+        Assert.NotNull(overridden.Refusal);
+        Assert.Contains("allowInputFlagMismatch no longer writes it", overridden.Refusal);
+    }
+
+    [Fact]
+    public void An_output_operand_with_LValue_false_is_a_note_only()
+    {
+        var body = Base();
+        var mutated = Edit(body, r => BodyEdit.Field(BodyEdit.Operand(r, "bQ1"), "LValue").Value = "false");
+        var check = NwlValidator.Check(body, mutated);
+        Assert.Empty(check.Refused);
+        Assert.Single(check.Warnings, v => v.Rule == "lvalue");
+        Assert.DoesNotContain(NwlValidator.Check(mutated, mutated).Existing, v => v.Rule == "lvalue");
     }
 
     // ---- legacy bodies --------------------------------------------------------------------------------------
@@ -551,7 +562,7 @@ public sealed class CfcValidatorTests
                 .Add(XElement.Parse("""<o t="CFCInputPin"><v n="Bounds">"0, 0, 0, 0"</v><v n="Negated">false</v><v n="Id">25L</v></o>""")) },
         { "pin with a position", "bounds", r => BodyEdit.Field(Item(r, "11L"), "Bounds").Value = "\"3, 4, 0, 0\"" },
         { "Bounds not four integers", "bounds", r => BodyEdit.Field(Item(r, "10L"), "Bounds").Value = "\"20, 3\"" },
-        { "type the catalog lacks", "typelist", r => Item(r, "20L").SetAttributeValue("t", "CFCJumpElement") },
+        { "type the catalog lacks", "typelist", r => Item(r, "20L").SetAttributeValue("t", "CFCMadeUpElement") },
     };
 
     [Theory]
@@ -578,6 +589,23 @@ public sealed class CfcValidatorTests
         // A changed dangling connection is new.
         var changed = Edit(stored, r => BodyEdit.Field(Item(r, "30L"), "DestPinId").Value = "96L");
         Assert.Single(CfcValidator.Check(stored, changed).Refused, v => v.Rule == "connection");
+    }
+
+    /// <summary>
+    /// A body with no stored version (a new object, an import) may carry the dangling connections TwinCAT stores: a
+    /// pin Id that no object has is a warning there. A connection to a pin of the wrong kind is still refused.
+    /// </summary>
+    [Fact]
+    public void A_new_body_with_a_dangling_connection_is_a_warning_and_a_wrong_pin_is_refused()
+    {
+        var dangling = Base(Connection(30, 98, 99));
+        var fresh = CfcValidator.Check(null, dangling);
+        Assert.Empty(fresh.Refused);
+        Assert.Equal(2, fresh.Warnings.Count(v => v.Rule == "connection"));
+        Assert.DoesNotContain(CfcValidator.Validate(dangling), v => v.Rule == "connection" && v.Action == GraphicalRuleAction.Enforce);
+
+        var wrongKind = Base(Connection(30, 98, 2));
+        Assert.Contains(CfcValidator.Check(null, wrongKind).Refused, v => v.Rule == "connection");
     }
 
     [Fact]

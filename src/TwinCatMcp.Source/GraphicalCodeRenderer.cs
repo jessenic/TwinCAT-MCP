@@ -265,11 +265,8 @@ public static class GraphicalCodeRenderer
         {
             var value = Expr(Obj(assign, "RValue"), pre) ?? "(* open *)";
             var flags = r.FlagsOf(assign);
-            if (flags == 0)
-                return value;
-            // The negation bit on an assignment node has not been compared with an XAE export yet.
-            var shown = NwlFlags.Input(value, flags, parenthesize: true);
-            return (flags & NwlFlags.Negated) != 0 ? shown + NwlFlags.Unverified : shown;
+            // Bit 1 negates the value (the PLCopen export of 3.1.4026 shows an extra NOT box).
+            return NwlFlags.Input(value, flags, parenthesize: true);
         }
 
         /// <summary>A shared rung condition: evaluated once as _rungN and referenced by the following items.</summary>
@@ -608,7 +605,7 @@ public static class GraphicalCodeRenderer
                 }
                 else
                 {
-                    statements.Add(NwlFlags.Store(TargetName(output), r.FlagsOf(output), carry(k)));
+                    statements.Add(NwlFlags.Store(TargetName(output), r.FlagsOf(output), carry(k), coil: false));
                 }
             }
             if (extraContinuing.Count > 0)
@@ -962,6 +959,20 @@ public static class GraphicalCodeRenderer
                 {
                     var condition = element.Inputs.FirstOrDefault() is { } pin ? Argument(pin, []) : null;
                     output.AppendLine((condition is null or "(* unconnected *)" ? "RETURN;" : $"IF {condition} THEN RETURN; END_IF") + Suffix(element));
+                    break;
+                }
+                case "CFCJumpElement":
+                {
+                    // Stored shape captured from XAE 3.1.4024.78 and 3.1.4026.27 (docs/GRAPHICAL_PROBES.md, section 6).
+                    var label = r.Val(Obj(x, "Text"), "Text") is { Length: > 0 } l ? l : "?";
+                    var condition = element.Inputs.FirstOrDefault() is { } pin ? Argument(pin, []) : null;
+                    output.AppendLine((condition is null or "(* unconnected *)" ? $"JMP {label};" : $"IF {condition} THEN JMP {label}; END_IF") + Suffix(element));
+                    break;
+                }
+                case "CFCLabelElement":
+                {
+                    var label = r.Val(Obj(x, "Text"), "Text") is { Length: > 0 } l ? l : "?";
+                    output.AppendLine($"{label}:{Suffix(element)}");
                     break;
                 }
                 default:

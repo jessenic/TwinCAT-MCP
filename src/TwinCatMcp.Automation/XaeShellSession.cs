@@ -640,9 +640,14 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
             }
         });
 
+    /// <summary>
+    /// PLCopen export that replaces an existing file, as this overload did before the overwrite option existed. The
+    /// other checks of the target still apply. The ExportPlcObject tool uses the overload below, where overwrite is
+    /// false by default.
+    /// </summary>
     public Task<AutomationOperationResult> ExportPlcObjectAsync(
         string treePath, string exportFilePath, string safetyReason, CancellationToken ct) =>
-        ExportPlcObjectAsync(treePath, exportFilePath, overwrite: false, dryRun: false, safetyReason, ct);
+        ExportPlcObjectAsync(treePath, exportFilePath, overwrite: true, dryRun: false, safetyReason, ct);
 
     /// <summary>
     /// PLCopen export. Before XAE is called: the tree path resolves, none of its segments holds '.' or ';' (the

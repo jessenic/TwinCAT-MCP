@@ -3,6 +3,7 @@ namespace TwinCatMcp.Source;
 /// <summary>
 /// The archive types of graphical bodies (NWL and CFC) and the type GUID each one has in a body's &lt;TypeList&gt;.
 /// Built from about 590 bodies written by TwinCAT 3.1 (4022 to 4026): every type name had exactly one GUID there.
+/// The CFC jump and label and the SFC types come from bodies XAE stored in the probes (docs/GRAPHICAL_PROBES.md).
 /// A body's TypeList is checked against this list; a name the list lacks is unknown, not wrong.
 /// </summary>
 public static class ArchiveTypeCatalog
@@ -46,6 +47,8 @@ public static class ArchiveTypeCatalog
         ["CFCInputElement"] = "{d51129f5-df27-4886-99d1-c564d2e2c1f6}",
         ["CFCInputPin"] = "{c994f6e0-311a-4a1c-bc38-75fe34892406}",
         ["CFCInputPinWithSetReset"] = "{5c3476a8-05c5-430e-861c-9cfa51d68ca8}",
+        ["CFCJumpElement"] = "{404fa8fc-32e0-49d9-b784-1152d85ce7b3}",
+        ["CFCLabelElement"] = "{0ed44292-0b2c-49ee-b8bf-907ddca2abd0}",
         ["CFCOutputElement"] = "{8d9e2b78-3efe-4fe4-8160-f3a7381ddd8f}",
         ["CFCOutputPin"] = "{65582d84-cf18-4ca0-be59-bf5a3d00b8f8}",
         ["CFCReturnElement"] = "{b3224749-f9d1-4135-a0db-010f406d1105}",
@@ -56,6 +59,26 @@ public static class ArchiveTypeCatalog
         ["ProcessValueAccess"] = "{88453c7d-d652-4a27-a1b0-a1953be49a5c}",
         ["SetReset"] = "{24449d48-c96a-49c4-b9d1-a4ea34aedce3}",
         ["SetResetRef"] = "{233bc97c-69fe-4d29-b40e-a9a9b854044e}",
+
+        // SFC, and the value types of SFC attributes. Captured from XAE 3.1.4024.78 and 3.1.4026.27 (the probe fixtures).
+        ["SFCImplementationObject"] = "{74f81948-1328-492c-b6c1-a9ea72048b28}",
+        ["SFCSegment"] = "{f1db7f6f-4774-46a6-ad9b-a94414f875fc}",
+        ["SFCElementList"] = "{587d6556-cfe6-4e76-9cc9-fc0daf0c8c29}",
+        ["SFCStep"] = "{86ee92a2-d863-4136-be27-82b36d84211c}",
+        ["SFCTransition"] = "{4ecb29e8-a90a-4646-84ac-2ff54215ab29}",
+        ["SFCBranch"] = "{e221b778-bb8f-44ba-8a6a-f796287d4e62}",
+        ["SFCJump"] = "{7e39ac27-154f-419a-a255-6a6cf37d5ed0}",
+        ["SFCActionAssociation"] = "{a94bb75d-5fb3-40ad-9d01-41d5b980784d}",
+        ["SFCAttribute"] = "{21f3f16e-04fa-4637-b6b7-d84e4192e99f}",
+        ["SFCAttributeCategory"] = "{679adacf-f2a4-4167-a3f7-d21cfc5d451f}",
+        ["SFCAttributeDescription"] = "{d851789d-af2c-4990-9d48-a7bdc9181773}",
+        ["StringValue"] = "{778c8bac-3fa0-41e1-99d3-2b628d12d3e5}",
+        ["BoolValue"] = "{89e1c7bb-c9f8-4be3-b8a7-019cdbb9f7e8}",
+        ["EnumValue"] = "{4dd7572b-4b9d-4d35-963e-6a34a4aaa5c1}",
+        ["EnumEntry"] = "{4185e6da-1717-44c9-b705-102861764479}",
+        ["EnumValueTemplate"] = "{d6bfe4f0-d62f-4b5f-9f95-2bbeb1950e28}",
+        ["ArrayList"] = "System.Collections.ArrayList",
+        ["Guid"] = "System.Guid",
     };
 
     /// <summary>Every type name in the catalog.</summary>

@@ -241,7 +241,7 @@ public static class AutomationTools
         "names the language and ImplementationView renders the logic as ST-like text (networks as statements, S=/R= for set/reset coils, " +
         "NOT for negated inputs, outputs and coils, CFC as statements in execution order, SFC as steps/transitions). " +
         "A value the view does not show is listed in a closing (* NOT RENDERED: ... *) line with its field and network, and NotRenderedCount counts them; " +
-        "edges (R_EDGE/F_EDGE) carry (* meaning unverified *) until confirmed. " +
+        "Edges are R_EDGE(...)/F_EDGE(...), a jump coil is IF ... THEN JMP label; END_IF; and a return coil IF ... THEN RETURN; END_IF; (flag meanings measured on TwinCAT 3.1.4024 and 3.1.4026). " +
         "The stored XML is returned in Implementation only with " +
         "includeGraphicalXml=true, which is what WritePlcObjectImplementation needs to edit a diagram. " +
         "LARGE DIAGRAMS (a small FBD action is 60-200 kB of XML): minifyGraphicalXml=true drops the layout whitespace (about half the size; it writes back " +
@@ -296,11 +296,12 @@ public static class AutomationTools
     private const string GraphicalChecksNote =
         "FBD/LD and CFC bodies are checked against the format's rules on the stored and on the new body; only rules the write newly breaks are refused " +
         "(Error lists them), and the ones the stored body already breaks come back as warnings, so a body TwinCAT wrote with an oddity can still be edited. " +
-        "FBD/LD: every element has its type's fields, list typing, TypeList, value forms, unique Ids, demux VarIds, and per box: InputFlags at least as long as InputItems, " +
-        "parameter lists, EN/ENO, function block instance. CFC: unique Ids, connections between existing pins, one connection per input, box texts, Bounds. " +
+        "FBD/LD: every element has its type's fields, list typing, TypeList, value forms, unique Ids, demux VarIds, unique labels, a label for every jump, and per box: " +
+        "InputFlags at least as long as InputItems, parameter lists, EN/ENO, function block instance. CFC: unique Ids, connections between existing pins, one connection per input, box texts, Bounds. " +
         "In the inserted or changed networks the server repairs list typing, Ids and demux VarIds already used elsewhere, BranchCounter, and TypeList entries; Repairs lists each change. " +
-        "A write that removes something is refused unless allowRemoval equals the count: a dropped network, or fewer boxes, operands or box inputs in a network " +
-        "(CFC: fewer elements or connections). A dry run returns Removals (by network and operand name) and RemovalCount. ";
+        "A write that removes something is refused unless allowRemoval equals the count: a dropped network, or fewer boxes, operands or box inputs in a network, " +
+        "a negation, set, reset, edge, jump or return flag that is gone, or a cleared title, comment or label or a comment cut to less than half " +
+        "(CFC: fewer elements or connections). A network that only moved is not a removal. A dry run returns Removals (by network and operand name) and RemovalCount. ";
 
     private const string EscapingNote =
         "Escaping: pass graphical XML exactly as it was read. In the JSON arguments only quotes, backslashes and control characters are escaped (as JSON requires); " +
@@ -347,7 +348,7 @@ public static class AutomationTools
         "member (actions, methods, properties) before and after, writes back text that reverted and fails if something could not be put back. " +
         GraphicalChecksNote +
         "Write status by language: FBD and LD are checked as above. CFC is checked for Ids, connections, box texts and removals; the meaning of execution order " +
-        "and of some element kinds is not yet confirmed, so build after a CFC write. SFC can only be written back unchanged (identity write); a changed SFC body is refused. " +
+        "and of some element kinds is not yet confirmed, so build after a CFC write. SFC: only attribute values of the stored chart may change (step names, transition conditions, flags; each change is listed in Warnings); a body that adds or removes a step, transition, branch, jump or action is refused. " +
         "If the object's file cannot be determined, a graphical write is refused (the other members of the POU could not be protected). " +
         "The write changes the IDE's project only: run SaveProject to put it on disk. " +
         "PLCopen XML (ImportPlcObject) is the route for new objects and for moving objects between projects, not for editing an existing diagram: " +
@@ -360,7 +361,7 @@ public static class AutomationTools
         [Description("The complete new implementation source text, replacing the existing body verbatim. Give this or newImplementationTextFile.")] string? newImplementationText = null,
         [Description("If true, run all checks and return the current text (PreviousText; with newImplementationTextFile as PreviousTextFile) without writing to the project. Default false.")] bool dryRun = false,
         [Description("Absolute local path of a .st, .txt or .xml file holding the new implementation (ST or graphical XML), instead of newImplementationText. Strict UTF-8 (or UTF-16 with BOM): an ANSI/Windows-1252 file is refused, because its non-ASCII characters would be damaged. No network (\\\\server\\share) or \\\\?\\ paths. The file is only read; the previous body is then returned as a file too (PreviousTextFile).")] string? newImplementationTextFile = null,
-        [Description("FBD/LD: write although a box gets fewer InputFlags entries than inputs. Default false.")] bool allowInputFlagMismatch = false,
+        [Description("No longer has an effect: a box with fewer InputFlags entries than inputs is always refused, because the POU then drops out of the compile and the export. Kept so existing calls still work.")] bool allowInputFlagMismatch = false,
         [Description("FBD/LD/CFC: the number of removals the write may make (networks, boxes, operands, box inputs; CFC elements and connections). Run with dryRun=true first: RemovalCount and Removals say what would go. Omit when nothing is to be removed.")] int? allowRemoval = null,
         CancellationToken cancellationToken = default)
     {
@@ -383,7 +384,7 @@ public static class AutomationTools
         "A network read with minifyGraphicalXml=true can be passed as it is. " + EscapingNote +
         "The edit changes the IDE's project only: run SaveProject to put it on disk. " +
         "A network copied from another one may keep its Ids: the server gives Ids and demux VarIds that are used elsewhere in the body new values and lists that in Repairs. " +
-        "replace refuses a network with fewer boxes, operands or box inputs than before unless allowRemoval equals RemovalCount from a dry run; delete removes the named network " +
+        "replace refuses a network with fewer boxes, operands, box inputs or flags than before, or with a cleared title, comment or label, unless allowRemoval equals RemovalCount from a dry run; delete removes the named network " +
         "(its content is listed in Warnings) and nothing else. " +
         "Not gated by the safety toggles — always permitted, recorded to the audit log. Pass dryRun=true to run the checks without writing.")]
     public static async Task<string> EditPlcObjectNetwork(
@@ -394,7 +395,7 @@ public static class AutomationTools
         [Description("replace/delete: the network's 1-based number, or its title or label; '#3' always means position 3 (needed when titles are numbers: a number that is also another network's title is refused as ambiguous). insert: the number the new network gets (1 = first); omit or 0 to append.")] string? network = null,
         [Description("replace/insert: the network's XML (one <o> element as returned by ReadPlcObjectCode with network=...). Give this or networkXmlFile.")] string? networkXml = null,
         [Description("replace/insert: absolute local path of a .xml or .txt file (strict UTF-8) holding the network's XML, instead of networkXml. The file is only read.")] string? networkXmlFile = null,
-        [Description("Write although a box gets fewer InputFlags entries than inputs. Default false.")] bool allowInputFlagMismatch = false,
+        [Description("No longer has an effect: a box with fewer InputFlags entries than inputs is always refused, because the POU then drops out of the compile and the export. Kept so existing calls still work.")] bool allowInputFlagMismatch = false,
         [Description("If true, run all checks without writing. Default false.")] bool dryRun = false,
         [Description("replace: the number of removals the new network may make (boxes, operands, box inputs), as RemovalCount from a dry run. Omit when nothing is to be removed.")] int? allowRemoval = null,
         CancellationToken cancellationToken = default)

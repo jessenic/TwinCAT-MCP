@@ -12,7 +12,7 @@ public sealed record GraphicalWriteCheck(string Body, string? Refusal, IReadOnly
 
 /// <summary>
 /// Runs <see cref="NwlValidator"/> or <see cref="CfcValidator"/> on an edit and turns the result into a refusal or
-/// warnings. SFC bodies pass through unchanged: no rules exist for them yet.
+/// warnings. An SFC body goes to <see cref="SfcWriteRule"/>: only attribute values of the stored chart may change.
 /// </summary>
 public static class GraphicalWriteGuard
 {
@@ -22,11 +22,16 @@ public static class GraphicalWriteGuard
     /// <param name="next">The body the caller wants written.</param>
     /// <param name="scope">The network a network operation named; null for a whole-body write.</param>
     /// <param name="allowRemoval">The removal count the caller expects (from a dry run); null when nothing may be removed.</param>
-    /// <param name="allowInputFlagMismatch">Write although a box gets fewer InputFlags entries than inputs.</param>
+    /// <param name="allowInputFlagMismatch">No longer has an effect. A box with fewer InputFlags entries than inputs is
+    /// stored by XAE, but the POU then drops out of the compile and out of the PLCopen export (docs/GRAPHICAL_PROBES.md,
+    /// section 2), so it is always refused.</param>
     /// <param name="declaration">The POU's declaration, for the CFC instance check.</param>
     public static GraphicalWriteCheck Check(string? previous, string next, GraphicalEditScope? scope = null, int? allowRemoval = null,
         bool allowInputFlagMismatch = false, string? declaration = null)
     {
+        if (GraphicalBody.RootTagOf(next) == "SFC")
+            return SfcWriteRule.Check(previous, next);
+
         var result = GraphicalBody.RootTagOf(next) switch
         {
             "NWL" => NwlValidator.Check(previous, next, scope, allowRemoval),
@@ -37,14 +42,7 @@ public static class GraphicalWriteGuard
             return new GraphicalWriteCheck(next, null, [], [], [], 0);
 
         var warnings = new List<string>();
-        var refused = new List<GraphicalViolation>();
-        foreach (var violation in result.Refused)
-        {
-            if (allowInputFlagMismatch && violation.Rule == "input-flags")
-                warnings.Add("Accepted as requested (allowInputFlagMismatch): " + violation.Text);
-            else
-                refused.Add(violation);
-        }
+        var refused = result.Refused.ToList();
         warnings.AddRange(Capped(result.Warnings, "", "new warning(s)"));
         warnings.AddRange(Capped(result.Existing, "Already in the stored body: ", "rule violation(s) the stored body already has"));
 
@@ -60,7 +58,10 @@ public static class GraphicalWriteGuard
         if (refused.Count > 0)
             refusal = "The new body breaks rules that the stored body does not break: " +
                       string.Join(" | ", refused.Take(MaxListed).Select(v => v.Text)) + (refused.Count > MaxListed ? $" (+{refused.Count - MaxListed} more)" : "") + "." +
-                      (refused.Any(v => v.Rule == "input-flags") ? " When an input is removed or added, remove or add its InputFlags entry too (allowInputFlagMismatch=true writes anyway)." : "");
+                      (refused.Any(v => v.Rule == "input-flags")
+                          ? " When an input is removed or added, remove or add its InputFlags entry too. A shorter InputFlags list makes the POU drop out of the compile and the export" +
+                            (allowInputFlagMismatch ? ", so allowInputFlagMismatch no longer writes it." : ".")
+                          : "");
         if (removal.Blocked)
             refusal = (refusal is null ? "" : refusal + " ") + removal.Message;
 

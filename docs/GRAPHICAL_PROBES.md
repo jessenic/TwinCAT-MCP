@@ -207,3 +207,18 @@ type it uses, and that the FBD jump and return are coil flags 4 and 8.
 - 3.1.4024.22: the pinned build hung in the first build.
 - Runtime behaviour: nothing was downloaded, so the flag meanings come from the export and the compiler, not
   from a running PLC.
+
+## 8. What the server does with these results
+
+- The view reads flags by the table in section 1: `R_EDGE` for 16, `F_EDGE` for 32, set and reset as one field
+  with negation, a jump coil as `IF x THEN JMP lbl; END_IF;` and a return coil as `IF x THEN RETURN; END_IF;`.
+  Bits that TwinCAT ignores are marked as ignored; only other bits are unknown.
+- The validator refuses a duplicate label (C0116) and a jump to a label that no network has (C0117). Label texts
+  that are not identifiers are only a warning: real projects that build hold such texts twice.
+- `LValue=false` on an output operand is a note, not a refusal: the PLCopen import writes it and the body builds.
+- A short `InputFlags` list is always refused, also with `allowInputFlagMismatch`: the POU drops out of the
+  compile and the export.
+- The type catalog has the CFC jump and label and the SFC types with the GUIDs XAE stored.
+- A CFC body without a stored version may hold dangling connections (a warning), as XAE stores them.
+- An SFC write may change attribute values of the stored chart only.
+- `GraphicalProbeResultTests` checks all of this on the fixtures of section 6.

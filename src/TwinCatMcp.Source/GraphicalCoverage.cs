@@ -253,61 +253,102 @@ internal static class StAtom
 }
 
 /// <summary>
-/// The meaning of the Flags bits of FBD/LD operands, box inputs (InputFlags), box and assignment nodes and coils.
-/// Bit 1 negates; bit 2 makes a coil set (2) or reset (3); bits 16 and 32 are edge detection. Which of 16 and 32
-/// is the rising edge has not been confirmed against XAE yet: <see cref="RisingEdgeBit"/> is the one constant to
-/// change, and until <see cref="EdgeMeaningVerified"/> is true every edge in a view carries a marker.
+/// The meaning of the Flags bits of FBD/LD operands, box inputs (InputFlags), box and assignment nodes and coils, as
+/// measured on TwinCAT 3.1.4024.78 and 3.1.4026.27 (docs/GRAPHICAL_PROBES.md, section 1). The low two bits are one
+/// field: 1 negated, 2 set, 3 reset. Bit 16 is a rising edge (R_EDGE), bit 32 a falling edge (F_EDGE). On a coil (an
+/// assignment target) bit 4 is a jump to the label the operand names and bit 8 is a return. TwinCAT ignores bits 4
+/// and 8 everywhere else and bit 64 everywhere. Any other bit is unknown and printed as a marker.
 /// </summary>
 public static class NwlFlags
 {
     public const int Negated = 1;
     public const int Storage = 2;
-    /// <summary>The bit read as a rising edge. Change to 32 if the probes show the opposite.</summary>
+    /// <summary>The low two bits: 1 negated, 2 set, 3 reset.</summary>
+    public const int ModifierMask = Negated | Storage;
+    public const int Set = 2;
+    public const int Reset = 3;
+    public const int Jump = 4;
+    public const int Return = 8;
     public const int RisingEdgeBit = 16;
-    public const int FallingEdgeBit = 48 - RisingEdgeBit;
-    /// <summary>Set to true once the probes confirm the edge bits; the views then drop the marker.</summary>
-    public const bool EdgeMeaningVerified = false;
-    public const string Unverified = " (* meaning unverified *)";
+    public const int FallingEdgeBit = 32;
+    /// <summary>A bit TwinCAT stores but ignores in every position.</summary>
+    public const int IgnoredBit = 64;
 
-    private const int InputBits = Negated | 16 | 32;
-    private const int StoreBits = InputBits | Storage;
+    /// <summary>Every bit whose meaning the probes measured.</summary>
+    public const int KnownBits = ModifierMask | Jump | Return | RisingEdgeBit | FallingEdgeBit | IgnoredBit;
 
-    private static string Unknown(int flags, int known) => (flags & ~known) is var u and not 0 ? $" (* UNKNOWN FLAGS {u} *)" : "";
+    private const int EdgeBits = RisingEdgeBit | FallingEdgeBit;
+
+    /// <summary>Bits outside <paramref name="used"/>: the ones TwinCAT ignores in this position, then the rest as unknown.</summary>
+    private static string Markers(int flags, int used, int ignorable)
+    {
+        var rest = flags & ~used;
+        var ignored = rest & ignorable;
+        var unknown = rest & ~ignorable;
+        return (ignored != 0 ? $" (* FLAGS {ignored} ignored by TwinCAT here *)" : "") +
+               (unknown != 0 ? $" (* UNKNOWN FLAGS {unknown} *)" : "");
+    }
 
     private static string Edge(string value, int flags)
     {
-        var marker = EdgeMeaningVerified ? "" : Unverified;
-        if ((flags & RisingEdgeBit) != 0) value = $"R_EDGE({value}){marker}";
-        if ((flags & FallingEdgeBit) != 0) value = $"F_EDGE({value}){marker}";
+        if ((flags & RisingEdgeBit) != 0) value = $"R_EDGE({value})";
+        if ((flags & FallingEdgeBit) != 0) value = $"F_EDGE({value})";
         return value;
     }
 
     /// <summary>
     /// A value read through flags: an operand (<paramref name="parenthesize"/> false gives <c>NOT x</c>), a box input,
-    /// or the output of a box or assignment node (<c>NOT (...)</c>).
+    /// or the output of a box or assignment node (<c>NOT (...)</c>). Set (2) and reset (3) on a value that is read are
+    /// stored by TwinCAT and spelled by its export, but have no effect on the value; the view marks them.
     /// </summary>
     public static string Input(string value, int flags, bool parenthesize)
     {
         if (flags == 0)
             return value;
         var v = Edge(value, flags);
-        if ((flags & Negated) != 0)
-            v = parenthesize || !StAtom.Is(v) ? $"NOT ({v})" : $"NOT {v}";
-        return v + Unknown(flags, InputBits);
+        switch (flags & ModifierMask)
+        {
+            case Negated:
+                v = parenthesize || !StAtom.Is(v) ? $"NOT ({v})" : $"NOT {v}";
+                break;
+            case Set:
+                v += " (* S *)";
+                break;
+            case Reset:
+                v += " (* R *)";
+                break;
+        }
+        return v + Markers(flags, ModifierMask | EdgeBits, Jump | Return | IgnoredBit);
     }
 
     /// <summary>
-    /// A value stored in a variable (a coil, a coil in the middle of a network, a box output written to a
-    /// variable): <c>:=</c>, <c>:= NOT</c>, <c>S=</c> (2) or <c>R=</c> (3), checked against PLCopen exports, which show
-    /// the same coils as storage="set" / storage="reset".
+    /// A value stored in a variable: <c>:=</c>, <c>:= NOT</c>, <c>S=</c> (2) or <c>R=</c> (3), checked against PLCopen
+    /// exports, which show the same coils as storage="set" / storage="reset". On a coil (<paramref name="coil"/>, the
+    /// target of an assignment node) flag 4 is a jump to the label <paramref name="name"/> and flag 8 a return; both
+    /// are conditional on the value. A box output stored in a variable is not a coil: 4 and 8 are ignored there.
     /// </summary>
-    public static string Store(string name, int flags, string value)
+    public static string Store(string name, int flags, string value, bool coil = true)
     {
         var v = Edge(value, flags);
-        var line = (flags & Storage) != 0
-            ? (flags & Negated) != 0 ? $"{name} R= {v};" : $"{name} S= {v};"
-            : (flags & Negated) != 0 ? $"{name} := NOT ({v});"
-            : $"{name} := {v};";
-        return line + Unknown(flags, StoreBits);
+        var control = coil ? flags & (Jump | Return) : 0;
+        if (control is Jump or Return)
+        {
+            var negated = (flags & ModifierMask) == Negated;
+            var condition = negated ? $"NOT ({v})" : v;
+            var statement = control == Jump ? $"JMP {name};" : "RETURN;";
+            var extra = Markers(flags, (negated ? Negated : 0) | EdgeBits | control, IgnoredBit);
+            // A return does not use its operand; XAE writes "RETURN" (LD) or "???" (FBD). Any other text is shown.
+            if (control == Return && name is not ("RETURN" or "???" or "" or "<open>"))
+                extra += $" (* coil operand {name}, not used by a return *)";
+            return (condition == "TRUE" ? statement : $"IF {condition} THEN {statement} END_IF;") + extra;
+        }
+        var line = (flags & ModifierMask) switch
+        {
+            Set => $"{name} S= {v};",
+            Reset => $"{name} R= {v};",
+            Negated => $"{name} := NOT ({v});",
+            _ => $"{name} := {v};",
+        };
+        return line + Markers(flags, ModifierMask | EdgeBits, coil ? IgnoredBit : Jump | Return | IgnoredBit);
     }
 }

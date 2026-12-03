@@ -24,7 +24,7 @@ public sealed class GraphicalRenderAuditTests
     [InlineData("06", "negated function block output")]
     [InlineData("07", "set on a box output operand")]
     [InlineData("09", "set coil in the middle of a network")]
-    [InlineData("11", "unknown coil flag bits")]
+    [InlineData("11", "operand text of a return coil")]
     [InlineData("12", "parallel branch mode")]
     [InlineData("14", "open operator pin")]
     [InlineData("15", "assignment without a value vs empty network")]
@@ -69,8 +69,9 @@ public sealed class GraphicalRenderAuditTests
         Assert.Contains("bRun := _rung6;", rung);
         Assert.Contains("bLamp := _rung6;", rung);
 
+        // Coil flag 8 is a return (measured on XAE); a return does not use its operand, so other text is shown.
         var jump = View("21.xml");
-        Assert.Contains("(* UNKNOWN FLAGS 8 *)", jump);
+        Assert.Contains("IF bSkip THEN RETURN; END_IF; (* coil operand Lbl_End, not used by a return *)", jump);
         Assert.Contains("(* unrendered BoxTreeReturn *)", jump);
 
         var latch = View("27.xml");
@@ -78,8 +79,8 @@ public sealed class GraphicalRenderAuditTests
         Assert.True(latch.Length < 400, latch);
 
         var kinds = View("28.xml");
-        Assert.Contains("unrendered CFCJumpElement Lbl_End", kinds);
-        Assert.Contains("unrendered CFCLabelElement Lbl_End", kinds);
+        Assert.Contains("JMP Lbl_End", kinds);
+        Assert.Contains("Lbl_End:", kinds);
 
         Assert.Contains("bOut := NOT (bA OR bB);", View("29.xml"));
         Assert.Contains("EN/ENO", View("30.xml"));
@@ -109,10 +110,11 @@ public sealed class NwlFlagPositionTests
     [InlineData(1, ":= NOT (", "")]
     [InlineData(2, "S= ", "")]
     [InlineData(3, "R= ", "")]
-    [InlineData(16, ":= R_EDGE(", "meaning unverified")]
-    [InlineData(32, ":= F_EDGE(", "meaning unverified")]
-    [InlineData(8, ":= ", "(* UNKNOWN FLAGS 8 *)")]
-    [InlineData(10, "S= ", "(* UNKNOWN FLAGS 8 *)")]
+    [InlineData(16, ":= R_EDGE(", "")]
+    [InlineData(32, ":= F_EDGE(", "")]
+    [InlineData(64, ":= ", "(* FLAGS 64 ignored by TwinCAT here *)")]
+    [InlineData(128, ":= ", "(* UNKNOWN FLAGS 128 *)")]
+    [InlineData(130, "S= ", "(* UNKNOWN FLAGS 128 *)")]
     public void Coil_flags_read_the_same_in_all_three_positions(int flags, string op, string marker)
     {
         var last = GraphicalCodeRenderer.Render(Nwl(Network(Assign("bS", Operand("bA"), flags: flags))))!;
@@ -130,18 +132,23 @@ public sealed class NwlFlagPositionTests
 
     [Theory]
     [InlineData(1, "NOT bA")]
-    [InlineData(16, "R_EDGE(bA) (* meaning unverified *)")]
-    [InlineData(32, "F_EDGE(bA) (* meaning unverified *)")]
+    [InlineData(16, "R_EDGE(bA) AND")]
+    [InlineData(32, "F_EDGE(bA) AND")]
     [InlineData(17, "NOT R_EDGE(bA)")]
-    [InlineData(4, "bA (* UNKNOWN FLAGS 4 *)")]
+    [InlineData(2, "bA (* S *)")]
+    [InlineData(3, "bA (* R *)")]
+    [InlineData(4, "bA (* FLAGS 4 ignored by TwinCAT here *)")]
+    [InlineData(8, "bA (* FLAGS 8 ignored by TwinCAT here *)")]
+    [InlineData(256, "bA (* UNKNOWN FLAGS 256 *)")]
     public void Operand_flags(int flags, string expected)
         => Assert.Contains(expected, GraphicalCodeRenderer.Render(Nwl(Network(Assign("bQ", Box("AND", Operand("bA", flags) + Operand("bB"))))))!);
 
     [Theory]
     [InlineData(1, "NOT (bA)")]
-    [InlineData(16, "R_EDGE(bA) (* meaning unverified *)")]
-    [InlineData(32, "F_EDGE(bA) (* meaning unverified *)")]
-    [InlineData(2, "(* UNKNOWN FLAGS 2 *)")]
+    [InlineData(16, "R_EDGE(bA)")]
+    [InlineData(32, "F_EDGE(bA)")]
+    [InlineData(2, "bA (* S *)")]
+    [InlineData(3, "bA (* R *)")]
     public void Input_flag_entries(int flags, string expected)
         => Assert.Contains(expected, GraphicalCodeRenderer.Render(Nwl(Network(Assign("bQ", Box("AND", Operand("bA") + Operand("bB"), inputFlags: [flags, 0])))))!);
 
@@ -153,12 +160,44 @@ public sealed class NwlFlagPositionTests
         Assert.Contains("bQ := (bA AND NOT (NOT ((bC OR bD))));", text);
     }
 
+    /// <summary>Measured on 3.1.4024.78 and 3.1.4026.27: 16 is R_EDGE, 32 is F_EDGE (docs/GRAPHICAL_PROBES.md, section 1).</summary>
     [Fact]
-    public void Edge_bits_are_named_by_one_constant()
+    public void Edge_bits_are_the_measured_ones_and_carry_no_marker()
     {
-        Assert.Equal(48, NwlFlags.RisingEdgeBit + NwlFlags.FallingEdgeBit);
-        Assert.False(NwlFlags.EdgeMeaningVerified);
+        Assert.Equal(16, NwlFlags.RisingEdgeBit);
+        Assert.Equal(32, NwlFlags.FallingEdgeBit);
+        var view = GraphicalCodeRenderer.Render(Nwl(Network(Assign("bQ", Operand("bA", 16)))))!;
+        Assert.Contains("bQ := R_EDGE(bA);", view);
+        Assert.DoesNotContain("unverified", view);
     }
+
+    [Theory]
+    [InlineData(1, "bQ := NOT (bA);")]
+    [InlineData(2, "bQ S= bA;")]
+    [InlineData(3, "bQ R= bA;")]
+    [InlineData(4, "IF bA THEN JMP bQ; END_IF;")]
+    [InlineData(5, "IF NOT (bA) THEN JMP bQ; END_IF;")]
+    [InlineData(20, "IF R_EDGE(bA) THEN JMP bQ; END_IF;")]
+    [InlineData(8, "IF bA THEN RETURN; END_IF;")]
+    [InlineData(9, "IF NOT (bA) THEN RETURN; END_IF;")]
+    [InlineData(7, "IF bA THEN JMP bQ; END_IF; (* UNKNOWN FLAGS 3 *)")]
+    [InlineData(12, "bQ := bA; (* UNKNOWN FLAGS 12 *)")]
+    public void Coil_flags_include_jump_and_return(int flags, string expected)
+        => Assert.Contains(expected, GraphicalCodeRenderer.Render(Nwl(Network(Assign("bQ", Operand("bA"), flags: flags))))!);
+
+    [Fact]
+    public void A_jump_on_TRUE_is_unconditional()
+    {
+        var view = GraphicalCodeRenderer.Render(Nwl(Network(Assign("lblEnd", Operand("TRUE"), flags: 4))))!;
+        Assert.Contains("JMP lblEnd;", view);
+        Assert.DoesNotContain("IF ", view);
+    }
+
+    [Theory]
+    [InlineData(4, "bS := (bA AND bB); (* FLAGS 4 ignored by TwinCAT here *)")]
+    [InlineData(8, "bS := (bA AND bB); (* FLAGS 8 ignored by TwinCAT here *)")]
+    public void Jump_and_return_bits_on_a_box_output_are_ignored(int flags, string expected)
+        => Assert.Contains(expected, GraphicalCodeRenderer.Render(Nwl(Network(BoxWithStoredOutput(flags))))!);
 }
 
 /// <summary>Operator boxes keep the position of an open input; function block calls leave open named inputs out.</summary>

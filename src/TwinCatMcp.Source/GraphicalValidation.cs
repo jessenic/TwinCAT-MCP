@@ -36,6 +36,12 @@ public sealed record GraphicalViolation(string Rule, GraphicalRuleAction Action,
     /// <summary>Hash of the canonical text of the element the violation belongs to.</summary>
     internal string Content { get; init; } = "";
 
+    /// <summary>The kind and name of the element (for example "operand bQ1"), without its Id.</summary>
+    internal string Subject { get; init; } = "";
+
+    /// <summary>The element description without a trailing " id 12L".</summary>
+    internal static string SubjectOf(string description) => System.Text.RegularExpressions.Regex.Replace(description, @" id -?\d+L$", "");
+
     public string Text => $"{Where}: {Message}";
 
     public override string ToString() => Text;
@@ -149,7 +155,8 @@ internal static class GraphicalRules
 
     /// <summary>
     /// The violations of <paramref name="after"/> that <paramref name="before"/> does not have already. A violation is
-    /// "already there" when the old body has one with the same rule, network, path and detail; if not, when the old body
+    /// "already there" when the old body has one with the same rule, network, path, detail and element kind and name
+    /// (so a rewritten element at the same place does not inherit the old fault); if not, when the old body
     /// has one with the same rule, network, detail and element content (the element moved inside its network). Each
     /// old violation matches at most one new one, so a second copy of a fault is new.
     /// </summary>
@@ -157,12 +164,12 @@ internal static class GraphicalRules
         IReadOnlyList<GraphicalViolation> before, IReadOnlyList<GraphicalViolation> after)
     {
         var used = new bool[before.Count];
-        var exact = Index(v => $"{v.Rule}|{v.Scope}|{v.Path}|{v.Detail}");
+        var exact = Index(v => $"{v.Rule}|{v.Scope}|{v.Path}|{v.Detail}|{v.Subject}");
         var moved = Index(v => $"{v.Rule}|{v.Scope}|{v.Content}|{v.Detail}");
         var matched = new bool[after.Count];
 
         for (var i = 0; i < after.Count; i++)
-            matched[i] = Take(exact, $"{after[i].Rule}|{after[i].Scope}|{after[i].Path}|{after[i].Detail}");
+            matched[i] = Take(exact, $"{after[i].Rule}|{after[i].Scope}|{after[i].Path}|{after[i].Detail}|{after[i].Subject}");
         for (var i = 0; i < after.Count; i++)
         {
             if (!matched[i] && after[i].Content.Length > 0)
