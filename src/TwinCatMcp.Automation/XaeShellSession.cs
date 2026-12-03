@@ -545,7 +545,7 @@ public sealed partial class XaeShellSession : IAsyncDisposable, TwinCatMcp.Sourc
     internal static string? GraphicalLanguage(string? implementationText) => TwinCatMcp.Source.GraphicalCodeRenderer.LanguageOf(implementationText);
 
     /// <summary>The storage format of a graphical body (NWL holds both FBD and LD), or null for ST.</summary>
-    private static string? StorageFormat(string? implementationText) => TwinCatMcp.Source.GraphicalCodeRenderer.RootTag(implementationText)?.ToUpperInvariant();
+    private static string? StorageFormat(string? implementationText) => TwinCatMcp.Source.GraphicalCodeRenderer.RootTag(implementationText);
 
     public Task<AutomationOperationResult> DeletePlcObjectAsync(string treePath, string safetyReason, CancellationToken ct) =>
         RunAsync(() =>

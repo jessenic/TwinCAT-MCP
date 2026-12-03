@@ -12,8 +12,9 @@ public sealed record PlcTextCheck(bool Matches, string State, int StoredLength, 
 
 /// <summary>
 /// Compares PLC source text that was written with the text read back. Only what TwinCAT is known to change is
-/// ignored: line ends (CRLF/LF) and line breaks at the very end for text; layout whitespace between elements for
-/// graphical XML (XAE re-indents it). Everything else is a difference.
+/// ignored: line ends (CRLF/LF) and line breaks at the very end for text; for graphical XML the canonical form of
+/// <see cref="GraphicalBody"/> (layout whitespace, field order, list typing, TypeList order, line ends in values).
+/// <see cref="GraphicalBody.StrictDifferences"/> lists what that hides. Everything else is a difference.
 /// </summary>
 public static class PlcCodeComparison
 {

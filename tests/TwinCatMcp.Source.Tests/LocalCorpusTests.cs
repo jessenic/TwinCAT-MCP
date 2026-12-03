@@ -1,0 +1,78 @@
+using System.Xml.Linq;
+using TwinCatMcp.Source;
+using Xunit;
+
+namespace TwinCatMcp.Source.Tests;
+
+/// <summary>Runs only when TWINCAT_CORPUS_DIR names a folder of TwinCAT PLC projects; nothing there is written.</summary>
+public sealed class LocalCorpusFactAttribute : FactAttribute
+{
+    public LocalCorpusFactAttribute()
+    {
+        if (!Directory.Exists(Environment.GetEnvironmentVariable("TWINCAT_CORPUS_DIR")))
+            Skip = "Set TWINCAT_CORPUS_DIR to a folder of TwinCAT PLC projects to check the file reader against them.";
+    }
+}
+
+/// <summary>
+/// Every PLC object file of a local corpus: the bytes a save would write equal the file, every declaration and ST
+/// body reads as an XML reader sees it, and every graphical body parses, canonicalises and minifies cleanly.
+/// </summary>
+public sealed class LocalCorpusTests(Xunit.Abstractions.ITestOutputHelper output)
+{
+    [LocalCorpusFact]
+    public void Every_file_round_trips_and_every_graphical_body_is_understood()
+    {
+        var root = Environment.GetEnvironmentVariable("TWINCAT_CORPUS_DIR")!;
+        var files = Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories)
+            .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".tcpou" or ".tcgvl" or ".tcdut")
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}") && !f.Contains("worktrees"))
+            .ToList();
+        var problems = new List<string>();
+        var (checkedFiles, bodies) = (0, 0);
+
+        foreach (var file in files)
+        {
+            TcPlcObjectDocument doc;
+            try { doc = TcPlcObjectDocument.Load(file); }
+            catch (Exception ex) when (ex is System.Xml.XmlException or InvalidDataException) { continue; }   // not a PLC object file
+            checkedFiles++;
+
+            if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(doc.RenderBytes()))
+                problems.Add($"{file}: a save would change the bytes");
+
+            var parsed = XDocument.Load(file, LoadOptions.PreserveWhitespace);
+            foreach (var declaration in parsed.Descendants("Declaration"))
+            {
+                if (declaration.Nodes().OfType<XText>().Count(t => t is XCData) > 1)
+                    problems.Add($"{file}: note, split CDATA in a declaration");
+            }
+
+            if (doc.GetGraphicalImplementationXml() is not { } xml)
+                continue;
+            bodies++;
+            try
+            {
+                var body = GraphicalBody.Parse(xml);
+                var stored = parsed.Root!.Descendants("Implementation").First().Elements().First();
+                if (GraphicalXml.Canonical(xml) != GraphicalXml.Canonical(stored.ToString(SaveOptions.DisableFormatting)))
+                    problems.Add($"{file}: canonical form differs between the raw span and the parsed element");
+                if (GraphicalXml.Canonical(GraphicalXml.Minify(xml)) != body.Canonical())
+                    problems.Add($"{file}: minify changes the canonical form");
+                if (body.TypeListIssues() is { Count: > 0 } issues)
+                    problems.Add($"{file}: {string.Join(" ", issues)}");
+                _ = body.SemanticFingerprint();
+                _ = GraphicalCodeRenderer.Render(xml);
+            }
+            catch (Exception ex)
+            {
+                problems.Add($"{file}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        output.WriteLine($"{checkedFiles} files, {bodies} graphical bodies, {problems.Count(p => p.Contains(": note,"))} split CDATA declarations.");
+        Assert.True(checkedFiles > 0, "No PLC object files found.");
+        var failures = problems.Where(p => !p.Contains(": note,")).ToList();
+        Assert.True(failures.Count == 0, $"{checkedFiles} files, {bodies} graphical bodies:\n" + string.Join("\n", failures.Take(30)));
+    }
+}

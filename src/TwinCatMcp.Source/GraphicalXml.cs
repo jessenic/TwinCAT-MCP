@@ -17,13 +17,25 @@ public static class GraphicalXml
     /// <summary>Parses a graphical body keeping every text node (the archive root carries xml:space="preserve").</summary>
     public static XElement Parse(string xml) => XElement.Parse(xml.Trim(), LoadOptions.PreserveWhitespace);
 
-    /// <summary>The body without layout whitespace: typically 40 to 50 % of the pretty-printed size.</summary>
+    /// <summary>
+    /// The body without layout whitespace: typically 40 to 50 % of the pretty-printed size. Only whitespace-only text
+    /// between child elements is removed; afterwards the ordered sequence of all &lt;v&gt; values is checked against the
+    /// input, and an <see cref="InvalidOperationException"/> is thrown if any value changed.
+    /// </summary>
     public static string Minify(string xml)
     {
         var root = Parse(xml);
+        var before = Values(root);
         StripLayout(root);
-        return Serialize(root);
+        var minified = Serialize(root);
+        if (!before.SequenceEqual(Values(Parse(minified)), StringComparer.Ordinal))
+            throw new InvalidOperationException("Minifying would change a <v> value; the body is left as it is.");
+        return minified;
     }
+
+    /// <summary>The values of all &lt;v&gt; elements in document order.</summary>
+    public static IReadOnlyList<string> Values(XElement root)
+        => root.DescendantsAndSelf("v").Select(v => string.Concat(v.Nodes().OfType<XText>().Select(t => t.Value))).ToList();
 
     /// <summary>True when the body has no layout whitespace at all (a minified body).</summary>
     public static bool IsMinified(XElement root) => !LayoutNodes(root).Any();
@@ -55,23 +67,15 @@ public static class GraphicalXml
     }
 
     /// <summary>
-    /// Canonical text of a body for comparison: no layout whitespace, line ends inside values as LF, and an empty
-    /// element always written as a start and an end tag (<c>&lt;v /&gt;</c> and <c>&lt;v&gt;&lt;/v&gt;</c> are the same
-    /// XML). Two bodies with the same canonical text are the same model; XAE's re-indentation does not change it, a
-    /// changed, added or removed value does. Line ends are folded because XAE and every XML parser fold a raw CRLF
-    /// in a value to LF; a value that differs only in CRLF against LF therefore compares as equal.
+    /// Canonical text of a body for comparison (<see cref="GraphicalBody.Canonical(XElement)"/>): no layout whitespace,
+    /// line ends inside values as LF, an empty element always written as a start and an end tag (<c>&lt;v /&gt;</c> and
+    /// <c>&lt;v&gt;&lt;/v&gt;</c> are the same XML), list items typed from their own t or the list's cet, an object's named
+    /// fields sorted by name, the TypeList sorted. Two bodies with the same canonical text are the same model; XAE's
+    /// re-indentation does not change it, a changed, added or removed value does. Line ends are folded because XAE
+    /// and every XML parser fold a raw CRLF in a value to LF. What this hides is reported by
+    /// <see cref="GraphicalBody.StrictDifferences"/>.
     /// </summary>
-    public static string Canonical(string xml)
-    {
-        var root = Parse(xml);
-        StripLayout(root);
-        foreach (var text in root.DescendantNodes().OfType<XText>())
-        {
-            if (text.Value.Contains('\r'))
-                text.Value = text.Value.Replace("\r\n", "\n").Replace('\r', '\n');
-        }
-        return Serialize(root, canonical: true);
-    }
+    public static string Canonical(string xml) => GraphicalBody.Canonical(Parse(xml));
 
     /// <summary>Whether two graphical bodies are the same model; false when either is not well-formed XML.</summary>
     public static bool SameModel(string left, string right)
@@ -175,7 +179,8 @@ public static class GraphicalXml
             writer.WriteString(value[start..]);
     }
 
-    private static void StripLayout(XElement root)
+    /// <summary>Removes whitespace-only text nodes whose parent has child elements.</summary>
+    internal static void StripLayout(XElement root)
     {
         foreach (var text in LayoutNodes(root).ToList())
             text.Remove();

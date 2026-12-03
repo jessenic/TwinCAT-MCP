@@ -174,6 +174,19 @@ public sealed partial class XaeShellSession
                 // but never by ST text or another format, which would throw away the diagram.
                 var currentFormat = StorageFormat(previous);
                 var newFormat = StorageFormat(newText);
+                if (currentFormat is not null && GraphicalBody.StorageFormats.Contains(currentFormat) && GraphicalBody.LooksLikeXml(newText))
+                {
+                    // Parsed, not matched by text: a body that is not XML and one with another root get different answers.
+                    try { GraphicalBody.Parse(newText, expectedRoot: currentFormat); }
+                    catch (GraphicalBodyException ex) when (ex.Error == GraphicalBodyError.NotXml)
+                    {
+                        return Refuse($"The new {currentFormat} body for '{treePath}' is not well-formed XML ({ex.InnerException?.Message ?? ex.Message}); nothing was written.");
+                    }
+                    catch (GraphicalBodyException ex)
+                    {
+                        return Refuse($"The new body for '{treePath}' has the wrong root element. {ex.Message} Nothing was written.");
+                    }
+                }
                 if (currentFormat != newFormat)
                     return Refuse(currentFormat is not null
                         ? $"'{treePath}' is implemented in {GraphicalLanguage(previous)}; its body can only be replaced with {currentFormat} XML " +
@@ -267,6 +280,12 @@ public sealed partial class XaeShellSession
                 warnings.Add(check.Matches
                     ? "The first read-back showed that the text had not landed; a second write did. Check the object once more before relying on it."
                     : "The text was set twice; the read-back did not match either time.");
+
+            // The model comparison ignores field order, list typing, line ends in values and TypeList order. Say
+            // when the stored text differs in those, so nothing the comparison hides goes unreported.
+            if (graphical && check.Matches && GraphicalBody.StrictDifferences(newText, stored, max: 6) is { Count: > 0 } strict)
+                warnings.Add("The stored body is the same model as written, but its text differs beyond layout whitespace: " +
+                             string.Join(" | ", strict.Take(5)) + (strict.Count > 5 ? " (and more)" : ""));
 
             // ---- a graphical write reloads the file: every other member must still be what it was ----
             var lost = new List<string>();

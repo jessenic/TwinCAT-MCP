@@ -28,31 +28,20 @@ public static class GraphicalCodeRenderer
     /// </summary>
     public static string? LanguageOf(string? implementation)
     {
+        if (GraphicalBody.TryParse(implementation, out _) is { } body)
+            return body.Language;
+        // Not a well-formed graphical body: name it by its first element, as far as that can be read.
         var root = RootTag(implementation);
         if (root is null)
             return null;
-        if (!root.Equals("NWL", StringComparison.OrdinalIgnoreCase))
-            return root.ToUpperInvariant();
-
-        var view = implementation!.IndexOf("\"DefaultViewMode\">\"", StringComparison.Ordinal) is var i and >= 0
-            ? implementation.Substring(i + 19, Math.Min(3, implementation.Length - i - 19))
-            : "";
-        return view.StartsWith("Ld", StringComparison.OrdinalIgnoreCase) ? "LD" : "FBD";
+        return root.Equals("NWL", StringComparison.OrdinalIgnoreCase) ? "FBD" : root.ToUpperInvariant();
     }
 
-    /// <summary>The XML root tag of a graphical body (NWL, SFC, CFC, ...), or null for Structured Text.</summary>
-    public static string? RootTag(string? implementation)
-    {
-        if (string.IsNullOrEmpty(implementation))
-            return null;
-        var text = implementation.TrimStart();
-        if (!text.StartsWith('<') || text.StartsWith("<!", StringComparison.Ordinal) || text.StartsWith("<?", StringComparison.Ordinal))
-            return null;
-        var end = 1;
-        while (end < text.Length && char.IsLetterOrDigit(text[end]))
-            end++;
-        return end > 1 ? text[1..end] : null;
-    }
+    /// <summary>
+    /// The XML root tag of a graphical body (NWL, SFC, CFC, ...) as written, or null for Structured Text. Read with an
+    /// XML reader (see <see cref="GraphicalBody.RootTagOf"/>), so it does not say whether the rest is well-formed.
+    /// </summary>
+    public static string? RootTag(string? implementation) => GraphicalBody.RootTagOf(implementation);
 
     /// <summary>Readable text for a graphical body, or null when it isn't one (or can't be parsed).</summary>
     public static string? Render(string? implementation) => Render(implementation, firstNetworkNumber: 1);
@@ -67,7 +56,7 @@ public static class GraphicalCodeRenderer
         XElement data;
         try
         {
-            data = XElement.Parse(implementation!.Trim()).Element("XmlArchive")?.Element("Data")?.Element("o")
+            data = GraphicalBody.ParseElement(implementation!).Element("XmlArchive")?.Element("Data")?.Element("o")
                 ?? throw new FormatException("No XmlArchive data object.");
         }
         catch (Exception ex) when (ex is System.Xml.XmlException or FormatException)

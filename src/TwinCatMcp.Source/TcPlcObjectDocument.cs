@@ -9,38 +9,57 @@ namespace TwinCatMcp.Source;
 /// Loads and saves a single TwinCAT &lt;TcPlcObject&gt; XML file (.TcPOU/.TcGVL/.TcDUT) without disturbing
 /// anything the TwinCAT IDE cares about: GUIDs, &lt;LineIds&gt;, element order, whitespace, or CDATA wrappers.
 ///
-/// The IDE treats these files as its source of truth and is picky about round-trips — a naive
-/// load-mutate-save with default XDocument/XElement settings will reflow whitespace, coerce CDATA into
-/// escaped text nodes, or reorder elements, any of which the IDE may refuse to open cleanly. Every method
-/// here is deliberately narrow: it mutates exactly one CDATA text node's value and nothing else.
+/// The file is kept as text. A write replaces the content of exactly one element (a declaration or an ST body) in
+/// that text and leaves every other character as it was: the byte order mark, line ends, character references,
+/// attribute quoting and the other members of the POU. Reading a text region returns what an XML reader sees: the
+/// concatenation of all its text and CDATA nodes (a value containing <c>]]&gt;</c> is stored as several CDATA
+/// sections). Saving goes to a temporary file in the same folder, which then replaces the original, and the file
+/// is read again to confirm it holds what was written.
 /// </summary>
 public sealed class TcPlcObjectDocument
 {
-    private static readonly XmlWriterSettings SaveSettings = new()
-    {
-        Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-        Indent = false,
-        NewLineChars = "\r\n",
-        NewLineHandling = NewLineHandling.None,
-        OmitXmlDeclaration = false,
-    };
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
-    private readonly XDocument _document;
-    private readonly XElement _objectElement;
+    private readonly string? _notWritable;
+    private byte[] _diskBytes;
+    private string _text;
+    private XElement _objectElement = null!;
+    private Dictionary<XElement, XmlElementSpan> _spans = null!;
 
     public string FilePath { get; }
     public PlcObjectKind Kind { get; }
-    public string Name { get; }
-    public string Guid { get; }
+    public string Name { get; private set; } = "";
+    public string Guid { get; private set; } = "";
 
-    private TcPlcObjectDocument(string filePath, PlcObjectKind kind, XDocument document, XElement objectElement)
+    /// <summary>The file starts with a UTF-8 byte order mark; a save keeps it.</summary>
+    public bool HasByteOrderMark { get; }
+
+    /// <summary>The line end most used in the file as loaded ("\r\n", "\n" or "\r"); new text is written with it.</summary>
+    public string LineEnding { get; }
+
+    /// <summary>The text differs from what was loaded or last saved.</summary>
+    public bool IsModified => !_diskBytes.AsSpan().SequenceEqual(RenderBytes());
+
+    private TcPlcObjectDocument(string filePath, PlcObjectKind kind, byte[] bytes)
     {
         FilePath = filePath;
         Kind = kind;
-        _document = document;
-        _objectElement = objectElement;
-        Name = (string?)objectElement.Attribute("Name") ?? throw new InvalidDataException($"'{filePath}': missing Name attribute");
-        Guid = (string?)objectElement.Attribute("Id") ?? throw new InvalidDataException($"'{filePath}': missing Id attribute");
+        _diskBytes = bytes;
+        HasByteOrderMark = bytes.AsSpan().StartsWith(Utf8Bom);
+        var body = bytes.AsSpan(HasByteOrderMark ? Utf8Bom.Length : 0);
+        try
+        {
+            _text = StrictUtf8.GetString(body);
+        }
+        catch (DecoderFallbackException)
+        {
+            // Readable, but a save could not give back the original bytes.
+            _text = Encoding.UTF8.GetString(body);
+            _notWritable = $"'{filePath}' is not valid UTF-8; it can be read but is not rewritten.";
+        }
+        LineEnding = DominantLineEnding(_text);
+        Reparse();
     }
 
     public static TcPlcObjectDocument Load(string filePath)
@@ -48,45 +67,48 @@ public sealed class TcPlcObjectDocument
         var extension = Path.GetExtension(filePath);
         if (!PlcObjectKindExtensions.TryFromExtension(extension, out var kind))
             throw new NotSupportedException($"'{filePath}': unsupported TwinCAT object file extension '{extension}'");
-
-        // PreserveWhitespace is the single most important load flag here — without it, XDocument
-        // collapses/normalizes insignificant whitespace between elements, and re-saving would reflow
-        // the whole file even if we never touch a node.
-        var document = XDocument.Load(filePath, LoadOptions.PreserveWhitespace);
-
-        var root = document.Root;
-        if (root is null || root.Name.LocalName != "TcPlcObject")
-            throw new InvalidDataException($"'{filePath}': expected root element <TcPlcObject>, found <{root?.Name.LocalName ?? "null"}>");
-
-        var objectElement = root.Element(kind.RootElementName())
-            ?? throw new InvalidDataException($"'{filePath}': expected <{kind.RootElementName()}> child of <TcPlcObject>");
-
-        return new TcPlcObjectDocument(filePath, kind, document, objectElement);
+        return new TcPlcObjectDocument(filePath, kind, ReadShared(filePath));
     }
 
-    /// <summary>The raw declaration text (the VAR…END_VAR / TYPE…END_TYPE block), exactly as stored.</summary>
-    public string GetDeclarationText() => GetCData("Declaration", parent: _objectElement)?.Value
-        ?? throw new InvalidDataException($"'{FilePath}': <{Kind.RootElementName()} Name=\"{Name}\"> has no <Declaration><![CDATA[...]]></Declaration>");
+    /// <summary>The raw declaration text (the VAR…END_VAR / TYPE…END_TYPE block), as an XML reader sees it.</summary>
+    /// <param name="memberPath">Names below the object for a member (an action, a method, a property and its Get), or null for the object.</param>
+    public string GetDeclarationText(IReadOnlyList<string>? memberPath = null)
+    {
+        var owner = Resolve(memberPath);
+        var declaration = owner.Element("Declaration")
+            ?? throw new InvalidDataException($"'{FilePath}': {Describe(owner)} has no <Declaration><![CDATA[...]]></Declaration>");
+        return TextOf(declaration);
+    }
 
-    /// <summary>The implementation (body) text — present for POUs, absent for GVLs/DUTs which have no executable body.</summary>
-    public string? GetImplementationText() => FindImplementationCData()?.Value;
+    /// <summary>The implementation (body) text of a text body (ST); null for graphical bodies and for GVLs/DUTs, which have none.</summary>
+    public string? GetImplementationText(IReadOnlyList<string>? memberPath = null)
+    {
+        var body = BodyOf(Resolve(memberPath));
+        if (body is null)
+            return null;
+        if (body.Name.LocalName.Equals("ST", StringComparison.OrdinalIgnoreCase))
+            return TextOf(body);
+        // Another text language: a body that holds CDATA and no elements.
+        return !body.HasElements && body.Nodes().OfType<XCData>().Any() ? TextOf(body) : null;
+    }
 
     /// <summary>
     /// The implementation language element name: "ST" for text, or a graphical one ("NWL" for FBD/LD networks,
     /// "SFC", "CFC", ...), whose body is XML rather than text. Null if this object has no implementation.
     /// </summary>
-    public string? GetImplementationLanguage() => _objectElement.Element("Implementation")?.Elements().FirstOrDefault()?.Name.LocalName;
+    public string? GetImplementationLanguage(IReadOnlyList<string>? memberPath = null) => BodyOf(Resolve(memberPath))?.Name.LocalName;
 
     /// <summary>
-    /// The XML of a graphical implementation (&lt;NWL&gt;, &lt;SFC&gt;, &lt;CFC&gt;, ...) — the same text XAE's ImplementationText
-    /// returns — or null for Structured Text and objects without a body.
+    /// The XML of a graphical implementation (&lt;NWL&gt;, &lt;SFC&gt;, &lt;CFC&gt;, ...) exactly as stored in the file, or null
+    /// for Structured Text and objects without a body.
     /// </summary>
-    public string? GetGraphicalImplementationXml()
+    public string? GetGraphicalImplementationXml(IReadOnlyList<string>? memberPath = null)
     {
-        var body = _objectElement.Element("Implementation")?.Elements().FirstOrDefault();
-        return body is null || body.Name.LocalName.Equals("ST", StringComparison.OrdinalIgnoreCase)
-            ? null
-            : body.ToString(SaveOptions.DisableFormatting);
+        var body = BodyOf(Resolve(memberPath));
+        if (body is null || body.Name.LocalName.Equals("ST", StringComparison.OrdinalIgnoreCase) || !body.HasElements)
+            return null;
+        var span = _spans[body];
+        return _text[span.Start..span.End];
     }
 
     /// <summary>Readable name of an implementation language element (NWL is TwinCAT's FBD/LD network format).</summary>
@@ -100,78 +122,217 @@ public sealed class TcPlcObjectDocument
     };
 
     /// <summary>
-    /// Replaces the declaration text in place by mutating the existing &lt;![CDATA[...]]&gt; node's
-    /// <see cref="XCData.Value"/>. Never replace the node itself or assign to <see cref="XElement.Value"/> —
-    /// both coerce the content into an escaped XML text node, destroying the CDATA wrapper TwinCAT expects.
+    /// Replaces the declaration text. Only the content of the &lt;Declaration&gt; element changes in the file text; it
+    /// becomes one CDATA section (several when the text contains <c>]]&gt;</c>), with the file's line ends.
     /// </summary>
-    public void SetDeclarationText(string text)
+    public void SetDeclarationText(string text, IReadOnlyList<string>? memberPath = null)
     {
-        var cdata = GetCData("Declaration", parent: _objectElement)
-            ?? throw new InvalidDataException($"'{FilePath}': <{Kind.RootElementName()} Name=\"{Name}\"> has no <Declaration><![CDATA[...]]></Declaration> to edit");
-        cdata.Value = text;
+        var owner = Resolve(memberPath);
+        var declaration = owner.Element("Declaration")
+            ?? throw new InvalidDataException($"'{FilePath}': {Describe(owner)} has no <Declaration><![CDATA[...]]></Declaration> to edit");
+        ReplaceContent(declaration, text);
     }
 
     /// <summary>Same contract as <see cref="SetDeclarationText"/>, for the &lt;Implementation&gt;&lt;ST&gt;...&lt;/ST&gt;&lt;/Implementation&gt; body.</summary>
-    public void SetImplementationText(string text)
+    public void SetImplementationText(string text, IReadOnlyList<string>? memberPath = null)
     {
-        if (GetImplementationLanguage() is { } language && !language.Equals("ST", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"'{FilePath}': <{Kind.RootElementName()} Name=\"{Name}\"> is implemented in {DescribeLanguage(language)}, " +
+        var owner = Resolve(memberPath);
+        var body = BodyOf(owner);
+        if (body is not null && !body.Name.LocalName.Equals("ST", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"'{FilePath}': {Describe(owner)} is implemented in {DescribeLanguage(body.Name.LocalName)}, " +
                 "a graphical language stored as XML. Only Structured Text bodies can be edited; the declaration can still be written.");
-
-        var cdata = FindImplementationCData()
-            ?? throw new InvalidDataException($"'{FilePath}': <{Kind.RootElementName()} Name=\"{Name}\"> has no editable <Implementation> body (GVLs/DUTs have none)");
-        cdata.Value = text;
+        if (body is null)
+            throw new InvalidDataException($"'{FilePath}': {Describe(owner)} has no editable <Implementation> body (GVLs/DUTs have none)");
+        ReplaceContent(body, text);
     }
 
     /// <summary>
-    /// Serializes the document back to disk. Re-parses the bytes before committing as a cheap sanity check —
-    /// a bad in-place text edit producing invalid XML must never reach the file the IDE has open.
+    /// Writes the document to disk: to a temporary file in the same folder first, which then replaces the file, so
+    /// a failure never leaves a half-written file. The text is checked as XML before anything is written, and the
+    /// file is read again afterwards; an <see cref="IOException"/> says when it does not hold the written bytes.
     /// </summary>
     public void Save()
     {
+        if (_notWritable is not null)
+            throw new InvalidDataException(_notWritable);
+
+        // Text that is not well-formed XML must never reach the file the IDE reads.
+        _ = ParseText(_text);
+
         var bytes = RenderBytes();
+        WriteAtomically(FilePath, bytes);
 
-        // Re-parse before committing — a bad in-place text edit producing invalid XML must never reach
-        // the file the IDE has open. Anything that gets this far has already survived XmlWriter's own
-        // character-validity checks, so this mainly guards against writer/encoding surprises.
-        using var verifyStream = new MemoryStream(bytes);
-        _ = XDocument.Load(verifyStream, LoadOptions.None);
-
-        File.WriteAllBytes(FilePath, bytes);
+        var stored = ReadShared(FilePath);
+        if (!stored.AsSpan().SequenceEqual(bytes))
+            throw new IOException($"'{FilePath}' was written, but reading it back gives different content ({stored.Length} bytes, {bytes.Length} written). Another program may have changed it.");
+        _diskBytes = bytes;
     }
 
-    /// <summary>Renders the document to a UTF-8 byte array using the same settings <see cref="Save"/> would write — used for dry-run diff previews.</summary>
+    /// <summary>The bytes <see cref="Save"/> would write (used for dry-run previews).</summary>
     public byte[] RenderBytes()
     {
-        using var buffer = new MemoryStream();
-        using (var writer = XmlWriter.Create(buffer, SaveSettings))
+        var body = StrictUtf8.GetBytes(_text);
+        return HasByteOrderMark ? [.. Utf8Bom, .. body] : body;
+    }
+
+    /// <summary>The text of an element as an XML reader sees it: all its text and CDATA child nodes, joined.</summary>
+    public static string TextOf(XElement element) => string.Concat(element.Nodes().OfType<XText>().Select(t => t.Value));
+
+    /// <summary>
+    /// Element content holding <paramref name="value"/> as CDATA. CDATA cannot contain <c>]]&gt;</c>, so the value is
+    /// split there into two sections (<c>]]</c> ends the first, <c>&gt;</c> starts the next); a reader joins them again.
+    /// </summary>
+    public static string ToCData(string value) => "<![CDATA[" + value.Replace("]]>", "]]]]><![CDATA[>", StringComparison.Ordinal) + "]]>";
+
+    private void ReplaceContent(XElement element, string value)
+    {
+        // A character XML does not allow (U+0001, a lone surrogate) would make the file unreadable: refuse it here.
+        XmlConvert.VerifyXmlChars(value);
+        var span = _spans[element];
+        var content = ToCData(WithLineEnding(value, LineEnding));
+        if (span.SelfClosing)
         {
-            _document.Save(writer);
+            var startTag = _text[span.Start..span.End];
+            var open = startTag[..^2].TrimEnd() + ">";
+            _text = _text[..span.Start] + open + content + $"</{span.Name}>" + _text[span.End..];
+        }
+        else
+        {
+            _text = _text[..span.StartTagEnd] + content + _text[span.ContentEnd..];
+        }
+        Reparse();
+    }
+
+    private void Reparse()
+    {
+        var document = ParseText(_text);
+
+        var root = document.Root;
+        if (root is null || root.Name.LocalName != "TcPlcObject")
+            throw new InvalidDataException($"'{FilePath}': expected root element <TcPlcObject>, found <{root?.Name.LocalName ?? "null"}>");
+        var objectElement = root.Element(Kind.RootElementName())
+            ?? throw new InvalidDataException($"'{FilePath}': expected <{Kind.RootElementName()}> child of <TcPlcObject>");
+
+        var elements = root.DescendantsAndSelf().ToList();
+        var spans = XmlTextSpans.Scan(_text);
+        if (spans.Count != elements.Count)
+            throw new InvalidDataException($"'{FilePath}': the element positions in the text could not be matched ({spans.Count} found, {elements.Count} parsed).");
+        var map = new Dictionary<XElement, XmlElementSpan>(elements.Count);
+        for (var i = 0; i < elements.Count; i++)
+        {
+            var name = spans[i].Name;
+            if (!string.Equals(name[(name.IndexOf(':') + 1)..], elements[i].Name.LocalName, StringComparison.Ordinal))
+                throw new InvalidDataException($"'{FilePath}': the element positions in the text could not be matched at <{name}>.");
+            map[elements[i]] = spans[i];
         }
 
-        // XmlWriter always terminates the <?xml ... ?> declaration with a bare '\n', ignoring
-        // NewLineChars — TwinCAT's own files are CRLF throughout, so normalize to match exactly
-        // (and to keep round-trips of an unmodified file byte-identical).
-        var text = SaveSettings.Encoding.GetString(buffer.ToArray());
-        var normalized = NormalizeToCrLf(text);
-        return SaveSettings.Encoding.GetBytes(normalized);
+        _objectElement = objectElement;
+        _spans = map;
+        Name = (string?)objectElement.Attribute("Name") ?? throw new InvalidDataException($"'{FilePath}': missing Name attribute");
+        Guid = (string?)objectElement.Attribute("Id") ?? throw new InvalidDataException($"'{FilePath}': missing Id attribute");
     }
 
-    private static string NormalizeToCrLf(string text)
+    private static XDocument ParseText(string text)
     {
-        // Collapse any existing CRLF to LF first, then expand every LF to CRLF — avoids turning an
-        // existing "\r\n" into "\r\r\n".
-        return text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+        using var reader = XmlReader.Create(new StringReader(text), new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore });
+        return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
     }
 
-    private XCData? FindImplementationCData()
+    private XElement Resolve(IReadOnlyList<string>? memberPath)
     {
-        var implementation = _objectElement.Element("Implementation");
-        // <Implementation> wraps a language element (<ST>, <SFC>, <FBD>, ...) which itself wraps the CDATA body.
-        return implementation?.Elements().Select(language => GetCData(language)).FirstOrDefault(c => c is not null);
+        var element = _objectElement;
+        foreach (var name in memberPath ?? [])
+        {
+            element = element.Elements().FirstOrDefault(e => string.Equals((string?)e.Attribute("Name"), name, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidDataException($"'{FilePath}': {Describe(element)} has no member '{name}'.");
+        }
+        return element;
     }
 
-    private static XCData? GetCData(string elementName, XElement parent) => GetCData(parent.Element(elementName));
+    private static XElement? BodyOf(XElement owner) => owner.Element("Implementation")?.Elements().FirstOrDefault();
 
-    private static XCData? GetCData(XElement? element) => element?.Nodes().OfType<XCData>().FirstOrDefault();
+    private static string Describe(XElement element) => $"<{element.Name.LocalName} Name=\"{(string?)element.Attribute("Name")}\">";
+
+    private static string WithLineEnding(string value, string lineEnding)
+    {
+        var lf = value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        return lineEnding == "\n" ? lf : lf.Replace("\n", lineEnding, StringComparison.Ordinal);
+    }
+
+    /// <summary>The line end used most in <paramref name="text"/>; CRLF (TwinCAT's own) when there is none or a tie.</summary>
+    public static string DominantLineEnding(string text)
+    {
+        int crlf = 0, lf = 0, cr = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n') { crlf++; i++; }
+                else cr++;
+            }
+            else if (text[i] == '\n')
+            {
+                lf++;
+            }
+        }
+        if (lf > crlf && lf >= cr)
+            return "\n";
+        if (cr > crlf && cr > lf)
+            return "\r";
+        return "\r\n";
+    }
+
+    private static void WriteAtomically(string path, byte[] bytes)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var temp = Path.Combine(directory, $".{Path.GetFileName(path)}.{System.Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (File.Exists(path))
+            {
+                try
+                {
+                    File.Replace(temp, path, destinationBackupFileName: null, ignoreMetadataErrors: true);
+                }
+                catch (PlatformNotSupportedException)
+                {
+                    File.Move(temp, path, overwrite: true);
+                }
+            }
+            else
+            {
+                File.Move(temp, path);
+            }
+        }
+        finally
+        {
+            if (File.Exists(temp))
+                File.Delete(temp);
+        }
+    }
+
+    // XAE may be writing the file at this moment; read it shared and give a writer a moment to finish.
+    private static byte[] ReadShared(string filePath)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var buffer = new MemoryStream();
+                stream.CopyTo(buffer);
+                return buffer.ToArray();
+            }
+            catch (IOException) when (attempt < 5 && File.Exists(filePath))
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
 }

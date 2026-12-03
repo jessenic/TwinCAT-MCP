@@ -270,17 +270,17 @@ public sealed class TcPlcObjectDocumentTests : IDisposable
     [Fact]
     public void Save_rejects_text_containing_characters_that_are_illegal_in_XML_and_leaves_the_file_untouched()
     {
-        // U+0001 is a valid .NET string character but illegal in XML 1.0 — XmlWriter refuses to
-        // serialize it. Save() must propagate that failure (rather than writing a half-baked file)
-        // so a bad in-place text edit can never reach the file the IDE has open.
+        // U+0001 is a valid .NET string character but illegal in XML 1.0. A bad in-place text edit must
+        // never reach the file the IDE has open.
         var path = WriteFixture("MAIN.TcPOU", MainPouXml);
         var originalBytes = File.ReadAllBytes(path);
         var doc = TcPlcObjectDocument.Load(path);
 
-        doc.SetDeclarationText("PROGRAM MAIN\r\nVAR\r\n\tbBad : BOOL; (* contains  which is illegal in XML 1.0 *)\r\nEND_VAR\r\n");
+        // Refused when the text is set, before anything can be saved.
+        Assert.ThrowsAny<System.Xml.XmlException>(() => doc.SetDeclarationText("PROGRAM MAIN\r\nVAR\r\n\tbBad : BOOL; (* contains  which is illegal in XML 1.0 *)\r\nEND_VAR\r\n"));
 
-        Assert.ThrowsAny<Exception>(() => doc.Save());
         Assert.Equal(originalBytes, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(_workDir, "*.tmp"));
     }
 
     /// <summary>Returns both documents with their &lt;Declaration&gt;...&lt;/Declaration&gt; spans removed, for an "everything else is identical" comparison.</summary>

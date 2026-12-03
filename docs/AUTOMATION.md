@@ -151,8 +151,14 @@ with unsaved edits. The tools therefore work like this:
   `edit_plc_object_network` save the object's file before and after the change (only the
   documents of that file, through `Document.Save`), read the text back through a new tree
   lookup and compare it with what was written: line ends and trailing line breaks are
-  ignored for text; layout whitespace and the spelling of an empty element (`<v />` or
-  `<v></v>`) for graphical XML; nothing else. After a graphical
+  ignored for text. Graphical XML is compared in a canonical form that ignores layout
+  whitespace, the spelling of an empty element (`<v />` or `<v></v>`), the order of an
+  object's named fields, whether list items are typed by `t` or by the list's `cet`, the
+  order of the `TypeList` and line ends inside values; list order, values and Ids count.
+  When the stored text differs from the written text in any of the ignored points (other
+  than layout whitespace), the result has a warning that lists where. The new body must
+  parse as XML with the same root as the stored one, spelled the same (`NWL`, not `nwl`);
+  "not well-formed" and "wrong root element" are separate refusals. After a graphical
   write the other members of the file are compared with their state before it and written
   back if the reload reverted them. Members kept in a folder inside the POU are included:
   the folder is a level in the tree but not in the file.
@@ -186,7 +192,12 @@ with unsaved edits. The tools therefore work like this:
 - The file-based `write_pou_declaration` / `write_pou_implementation` close every XAE
   document of the file first (the editor tab and the hidden member documents), read the
   file back after writing and return `Verified`, or `Error` saying what the file holds.
-  They are not part of the session's later checks.
+  They are not part of the session's later checks. Only the content of the one element
+  changes in the file: the byte order mark, line ends, character references and the other
+  members keep their exact bytes, and the new text gets the file's most used line end. A
+  declaration or body is read as all its CDATA and text parts together; text that contains
+  `]]>` is written as two CDATA sections. The file is written to a temporary file in the
+  same folder, which then replaces it, and is read back.
 - A modal dialog that XAE shows during a create or write is returned as an error with its
   title; the server never answers dialogs.
 
