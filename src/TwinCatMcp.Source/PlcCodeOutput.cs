@@ -14,8 +14,9 @@ public sealed record CodeReadOptions(bool IncludeGraphicalXml = false, bool Mini
 /// <summary>Code as a tool returns it after <see cref="CodeReadOptions"/> were applied.</summary>
 /// <param name="ImplementationLength">Characters of the implementation as returned or written to the file.</param>
 /// <param name="Network">The 1-based number of the network returned, when one was selected.</param>
+/// <param name="NotRenderedCount">For a graphical body: how many stored values with a meaning the view does not show (listed in its NOT RENDERED footer).</param>
 public sealed record ShapedCode(string? Declaration, string? Implementation, string? ImplementationView, IReadOnlyList<NwlNetworkInfo>? Networks,
-    int? Network, CodeFileInfo? ImplementationFile, CodeFileInfo? DeclarationFile, int? ImplementationLength);
+    int? Network, CodeFileInfo? ImplementationFile, CodeFileInfo? DeclarationFile, int? ImplementationLength, int? NotRenderedCount = null);
 
 /// <summary>
 /// Applies the read options shared by the IDE-based and the file-based read tools: graphical XML only on request,
@@ -27,7 +28,7 @@ public static class PlcCodeOutput
     public static ShapedCode Shape(string objectName, string? declaration, string? implementation, CodeReadOptions options)
     {
         var graphical = GraphicalCodeRenderer.RootTag(implementation) is not null;
-        var view = graphical ? GraphicalCodeRenderer.Render(implementation) : null;
+        var rendered = graphical ? GraphicalCodeRenderer.RenderView(implementation) : null;
         var text = implementation;
         int? network = null;
         var returnBody = !graphical || options.IncludeGraphicalXml || options.ToFile;
@@ -40,7 +41,7 @@ public static class PlcCodeOutput
                     : $"Only FBD/LD bodies have networks; this body is {GraphicalCodeRenderer.LanguageOf(implementation) ?? "ST"}.");
             network = NwlNetworks.ResolveIndex(implementation!, options.Network);
             text = NwlNetworks.Get(implementation!, options.Network, options.Minify);
-            view = NwlNetworks.RenderNetwork(implementation!, options.Network);
+            rendered = NwlNetworks.RenderNetworkView(implementation!, options.Network);
             returnBody = true;
         }
         else if (graphical && options.Minify && returnBody)
@@ -65,7 +66,7 @@ public static class PlcCodeOutput
         return new ShapedCode(
             options.ToFile ? null : declaration,
             options.ToFile ? null : text,
-            options.IncludeView ? view : null,
-            networks, network, implementationFile, declarationFile, text?.Length);
+            options.IncludeView ? rendered?.Text : null,
+            networks, network, implementationFile, declarationFile, text?.Length, rendered?.NotRenderedCount);
     }
 }

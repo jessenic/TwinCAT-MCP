@@ -22,7 +22,8 @@ public sealed record PlcObjectSource(
     int? Network = null,
     CodeFileInfo? ImplementationFile = null,
     CodeFileInfo? DeclarationFile = null,
-    int? ImplementationLength = null);
+    int? ImplementationLength = null,
+    int? NotRenderedCount = null);
 
 public sealed record SearchHit(
     string Name,

@@ -242,7 +242,10 @@ public static class AutomationTools
         "PREFER this over the file-based ReadPouSource whenever an XAE session has the project open: on-disk .TcPOU files can be stale " +
         "until the IDE saves. Implementation is null for GVLs/DUTs (declaration-only). For FBD, LD, SFC and CFC bodies ImplementationLanguage " +
         "names the language and ImplementationView renders the logic as ST-like text (networks as statements, S=/R= for set/reset coils, " +
-        "NOT for negated inputs, outputs and coils, CFC as calls, SFC as steps/transitions); the stored XML is returned in Implementation only with " +
+        "NOT for negated inputs, outputs and coils, CFC as statements in execution order, SFC as steps/transitions). " +
+        "A value the view does not show is listed in a closing (* NOT RENDERED: ... *) line with its field and network, and NotRenderedCount counts them; " +
+        "edges (R_EDGE/F_EDGE) carry (* meaning unverified *) until confirmed. " +
+        "The stored XML is returned in Implementation only with " +
         "includeGraphicalXml=true, which is what WritePlcObjectImplementation needs to edit a diagram. " +
         "LARGE DIAGRAMS (a small FBD action is 60-200 kB of XML): minifyGraphicalXml=true drops the layout whitespace (about half the size; it writes back " +
         "unchanged); toFile=true writes declaration and implementation to files and returns path, size and SHA-256 instead of the text " +
@@ -275,6 +278,7 @@ public static class AutomationTools
             ImplementationFile = shaped.ImplementationFile,
             DeclarationFile = shaped.DeclarationFile,
             ImplementationLength = shaped.ImplementationLength,
+            NotRenderedCount = shaped.NotRenderedCount,
         });
     }
 

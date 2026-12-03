@@ -61,10 +61,11 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
 - **Read**: `read_plc_object_code` (XAE) and `read_pou_source` (file) report
   `ImplementationLanguage` and an `ImplementationView`: the logic rendered as ST-like text.
   FBD/LD networks become statements (`S=`/`R=` for set/reset coils, parallel LD branches as
-  `OR`, EN boxes and EXECUTE boxes as `IF ... THEN`), CFC becomes box calls and output
-  assignments traced through the connections, SFC an outline of steps, transitions and
-  jumps. CFC pins that use the block's default names are not stored in the project and are
-  shown as `in1`/`out1`. `search_plc_source` also searches these views.
+  `OR`, short-circuit branches as `OR_ELSE`, EN boxes and EXECUTE boxes as `IF ... THEN`),
+  CFC becomes one statement per element in execution order (`// #3` is the order number),
+  SFC an outline of steps, transitions and jumps. CFC pins that use the block's default
+  names are not stored in the project and are shown as `in1`/`out1`. `search_plc_source`
+  also searches these views.
 - **Edit**: read with `includeGraphicalXml=true`, edit the XML, and write it back with
   `write_plc_object_implementation`, or change one FBD/LD network with
   `edit_plc_object_network` (see below). Only the same storage format is accepted (FBD and LD
@@ -72,16 +73,38 @@ the 32-bit and 64-bit XAE Shell; Beckhoff's own method sample does not work.
   diagram, and malformed XML is refused. PLCopen XML through `import_plc_object` is the
   standard alternative for new logic; it lands at the path recorded in the file.
 
-The view was checked against about 400 real FBD, LD and CFC bodies from project
-repositories without a failure; it is for reading only, the XML stays authoritative.
+The view is for reading only; the XML stays authoritative. It was rendered without error
+for about 400 real FBD, LD and CFC bodies from project repositories.
 
-Negations in the view: a negated operand is `NOT x`; an input negated on the box (the
-box's `InputFlags` list, one entry per input) is `NOT (...)` on that input; a negated box
-output is `NOT (...)` around the box; a negated coil or output assignment is
-`x := NOT (...)`. Set and reset (`S=`/`R=`) are shown the same way for the last coil of a
-network, a coil in the middle of it and a box output stored directly in a variable. A box
-whose `InputFlags` list (also an empty one) differs in length from its inputs gets a
-`(* WARNING ... *)` line in its network.
+What the view shows:
+
+- Flags, the same in every position: a negated operand is `NOT x`; an input negated on the
+  box (the box's `InputFlags` list, one entry per input) is `NOT (...)` on that input; a
+  negated box output is `NOT (...)` around the box. A stored value (the last coil of a
+  network, a coil in the middle of it, a box output written to a variable) is `:=`,
+  `:= NOT (...)`, `S=` or `R=`. Edge bits 16 and 32 are shown as `R_EDGE(...)` and
+  `F_EDGE(...)` with `(* meaning unverified *)`, because which bit is which has not been
+  confirmed against XAE yet. A negation on an assignment node carries the same marker. Any
+  other bit is shown as `(* UNKNOWN FLAGS n *)`.
+- Open inputs keep their place: `SEL(bG, <open>, nB)`, `(<open> - nB)`. Open named inputs
+  of a function block call are left out. A coil without a value is `x := (* open *);`.
+- A method result is `_rN := fbAxis.Start(...)`; extra function and method outputs are bound
+  in the call (`bErr => bFault`). A shared rung condition is evaluated once as
+  `_rungN := ...;`. Operand text that is an expression is put in parentheses.
+- A commented-out network has every line prefixed with `// `. IL lines are shown.
+- CFC: negated output pins, `S=`/`R=` output elements, function boxes with no or several
+  consumers as `_bN := F(...)`, feedback as `_bN (* feedback, previous cycle *)`, and
+  `(* WARNING ... *)` lines for duplicate pin Ids and double connections.
+- A box whose `InputFlags` list (also an empty one) differs in length from its inputs gets a
+  `(* WARNING ... *)` line in its network. Element kinds without a rendering are shown as
+  `(* unrendered <type> *)`. Views longer than 400,000 characters are cut with a notice.
+
+Coverage: every stored value the view reads is recorded. A value with a meaning that is not
+shown is listed in a closing line such as
+`(* NOT RENDERED: 2 x BoxTreeTerminator.Flags=16 in network 3 *)`, and the read result has
+`NotRenderedCount`. Layout (bounds, positions), Ids, validity flags and cached copies of the
+declaration (operand type, comment, address) are not listed. A test flips every other value
+of the test bodies one by one and checks that the view or the footer changes.
 
 ### Large diagrams: minified XML, files and single networks
 

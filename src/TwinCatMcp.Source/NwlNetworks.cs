@@ -104,7 +104,10 @@ public static class NwlNetworks
     /// <summary>
     /// The ST-like view of one network (see <see cref="GraphicalCodeRenderer"/>), with its real number in the header.
     /// </summary>
-    public static string? RenderNetwork(string bodyXml, string selector)
+    public static string? RenderNetwork(string bodyXml, string selector) => RenderNetworkView(bodyXml, selector)?.Text;
+
+    /// <summary>The same, with the count of stored values the view does not show.</summary>
+    public static GraphicalView? RenderNetworkView(string bodyXml, string selector)
     {
         var (root, list) = Load(bodyXml);
         var index = Resolve(list, selector);
@@ -114,7 +117,7 @@ public static class NwlNetworks
             if (i != index - 1)
                 networks[i].Remove();
         }
-        return GraphicalCodeRenderer.Render(GraphicalXml.Serialize(root), firstNetworkNumber: index);
+        return GraphicalCodeRenderer.RenderView(GraphicalXml.Serialize(root), firstNetworkNumber: index);
     }
 
     /// <summary>

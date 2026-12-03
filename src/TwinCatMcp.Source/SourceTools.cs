@@ -44,7 +44,9 @@ public static class SourceTools
 
     [McpServerTool, Description("Reads the full declaration (and, for POUs, implementation) source text of a PLC object, identified by name or GUID, from its file on disk. " +
         "For FBD, LD, SFC and CFC bodies, ImplementationLanguage names the language and ImplementationView renders the logic as ST-like text " +
-        "(networks as statements, S=/R= for set/reset coils, NOT for negated inputs, outputs and coils, CFC as calls); pass includeGraphicalXml=true for the stored XML. " +
+        "(networks as statements, S=/R= for set/reset coils, NOT for negated inputs, outputs and coils, CFC as statements in execution order); pass includeGraphicalXml=true for the stored XML. " +
+        "A value the view does not show is listed in a closing (* NOT RENDERED: ... *) line with its field and network, and NotRenderedCount counts them; " +
+        "edges (R_EDGE/F_EDGE) carry (* meaning unverified *) until confirmed. " +
         "Large diagrams: minifyGraphicalXml=true drops the layout whitespace (about half the size), toFile=true writes declaration and implementation to files and " +
         "returns path, size and SHA-256, listNetworks=true lists an FBD/LD body's networks and network='3' (number, title or label) returns one network only. " +
         "While an XAE session has the project open, the on-disk file can lag the IDE's unsaved state — prefer ReadPlcObjectCode there.")]
@@ -79,7 +81,8 @@ public static class SourceTools
             Network: shaped.Network,
             ImplementationFile: shaped.ImplementationFile,
             DeclarationFile: shaped.DeclarationFile,
-            ImplementationLength: shaped.ImplementationLength);
+            ImplementationLength: shaped.ImplementationLength,
+            NotRenderedCount: shaped.NotRenderedCount);
 
         return Serialize(source);
     }

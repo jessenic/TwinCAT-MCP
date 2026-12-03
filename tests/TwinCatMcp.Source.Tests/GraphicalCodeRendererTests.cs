@@ -59,8 +59,9 @@ public sealed class GraphicalCodeRendererTests
 
         Assert.Equal("LD", GraphicalCodeRenderer.LanguageOf(xml));
         var text = GraphicalCodeRenderer.Render(xml)!;
-        Assert.Contains("bRunning := ((bStart OR bRunning) AND NOT bStop);", text);
-        Assert.Contains("bLamp := NOT (((bStart OR bRunning) AND NOT bStop));", text);
+        Assert.Contains("_rung6 := ((bStart OR bRunning) AND NOT bStop);", text);
+        Assert.Contains("bRunning := _rung6;", text);
+        Assert.Contains("bLamp := NOT (_rung6);", text);
     }
 
     [Fact]

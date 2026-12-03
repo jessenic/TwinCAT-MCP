@@ -68,10 +68,12 @@ public sealed record TreePathValidation(bool Exists, string? TreePath, string? K
 /// <param name="ImplementationFile">The file the implementation was written to instead of being returned.</param>
 /// <param name="DeclarationFile">The file the declaration was written to instead of being returned.</param>
 /// <param name="ImplementationLength">Characters of the implementation as returned or written to the file.</param>
+/// <param name="NotRenderedCount">For a graphical body: how many stored values with a meaning ImplementationView does not show (listed in its NOT RENDERED footer).</param>
 public sealed record PlcObjectCodeResult(bool Succeeded, string TreePath, string? Kind, string? Declaration, string? Implementation, string? Error,
     string? ImplementationLanguage = null, string? ImplementationView = null,
     IReadOnlyList<TwinCatMcp.Source.NwlNetworkInfo>? Networks = null, int? Network = null,
-    TwinCatMcp.Source.CodeFileInfo? ImplementationFile = null, TwinCatMcp.Source.CodeFileInfo? DeclarationFile = null, int? ImplementationLength = null);
+    TwinCatMcp.Source.CodeFileInfo? ImplementationFile = null, TwinCatMcp.Source.CodeFileInfo? DeclarationFile = null, int? ImplementationLength = null,
+    int? NotRenderedCount = null);
 
 /// <summary>
 /// Outcome of writing declaration/implementation text through the Automation Interface.

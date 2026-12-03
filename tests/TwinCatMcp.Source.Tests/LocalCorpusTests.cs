@@ -75,4 +75,49 @@ public sealed class LocalCorpusTests(Xunit.Abstractions.ITestOutputHelper output
         var failures = problems.Where(p => !p.Contains(": note,")).ToList();
         Assert.True(failures.Count == 0, $"{checkedFiles} files, {bodies} graphical bodies:\n" + string.Join("\n", failures.Take(30)));
     }
+    /// <summary>Every graphical body of the corpus renders without an exception or a VIEW ERROR marker; prints what the views leave out.</summary>
+    [LocalCorpusFact]
+    public void Every_graphical_body_renders_without_error()
+    {
+        var root = Environment.GetEnvironmentVariable("TWINCAT_CORPUS_DIR")!;
+        var files = Directory.EnumerateFiles(root, "*.TcPOU", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}") && !f.Contains("worktrees"));
+        var failures = new List<string>();
+        var fields = new Dictionary<string, int>(StringComparer.Ordinal);
+        var (bodies, withFooter, longest) = (0, 0, 0);
+
+        foreach (var file in files)
+        {
+            TcPlcObjectDocument doc;
+            try { doc = TcPlcObjectDocument.Load(file); }
+            catch (Exception ex) when (ex is System.Xml.XmlException or InvalidDataException) { continue; }
+            if (doc.GetGraphicalImplementationXml() is not { } xml)
+                continue;
+            bodies++;
+            try
+            {
+                var view = GraphicalCodeRenderer.RenderView(xml)!;
+                longest = Math.Max(longest, view.Text.Length);
+                if (view.Text.Contains("(* VIEW ERROR", StringComparison.Ordinal))
+                    failures.Add($"{file}: {view.Text[view.Text.IndexOf("(* VIEW ERROR", StringComparison.Ordinal)..].Split('\n')[0]}");
+                if (view.NotRenderedCount > 0)
+                    withFooter++;
+                foreach (var entry in view.NotRendered)
+                {
+                    var field = entry[(entry.IndexOf(" x ", StringComparison.Ordinal) + 3)..].Split('=')[0];
+                    fields[field] = fields.GetValueOrDefault(field) + 1;
+                }
+            }
+            catch (Exception ex)
+            {
+                failures.Add($"{file}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        output.WriteLine($"{bodies} graphical bodies, {withFooter} with a NOT RENDERED footer, longest view {longest} characters.");
+        foreach (var (field, count) in fields.OrderByDescending(f => f.Value))
+            output.WriteLine($"  {count,6} {field}");
+        Assert.True(bodies > 0, "No graphical bodies found.");
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(30)));
+    }
 }
