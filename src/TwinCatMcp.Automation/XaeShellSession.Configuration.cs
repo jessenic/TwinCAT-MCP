@@ -96,10 +96,18 @@ public sealed partial class XaeShellSession
         var template = Path.GetFullPath(templatePath);
         if (!template.EndsWith(".tsproj", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("The template must be a TwinCAT .tsproj file.");
         if (!File.Exists(template)) throw new FileNotFoundException("TwinCAT project template not found.", template);
-        dynamic existingProjects = _dte.Solution.Projects;
-        for (var index = 1; index <= (int)existingProjects.Count; index++)
-            if (string.Equals((string)existingProjects.Item(index).Name, name, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException($"The solution already contains a project named '{name}'.");
+        // Reads only, so they are retried while a shell that just started rejects calls (seen on 4024.78).
+        var dteObject = (object)_dte;
+        var existingNames = RetryIfComBusy(() =>
+        {
+            dynamic existingProjects = ((dynamic)dteObject).Solution.Projects;
+            var names = new List<string>();
+            for (var index = 1; index <= (int)existingProjects.Count; index++)
+                names.Add((string)existingProjects.Item(index).Name);
+            return names;
+        });
+        if (existingNames.Any(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException($"The solution already contains a project named '{name}'.");
         var directory = Path.Combine(Path.GetDirectoryName(_openProjectPath)!, name);
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
             throw new IOException("Project directory is not empty.");
@@ -107,12 +115,16 @@ public sealed partial class XaeShellSession
         // AddFromTemplate can return null; look up the project only after the mutation, never retry it.
         if (project is null)
         {
-            dynamic projects = _dte.Solution.Projects;
-            for (var i = 1; i <= (int)projects.Count; i++)
+            project = RetryIfComBusy<object?>(() =>
             {
-                dynamic candidate = projects.Item(i);
-                if (string.Equals((string)candidate.Name, name, StringComparison.OrdinalIgnoreCase)) { project = candidate; break; }
-            }
+                dynamic projects = ((dynamic)dteObject).Solution.Projects;
+                for (var i = 1; i <= (int)projects.Count; i++)
+                {
+                    dynamic candidate = projects.Item(i);
+                    if (string.Equals((string)candidate.Name, name, StringComparison.OrdinalIgnoreCase)) return (object)candidate;
+                }
+                return null;
+            });
         }
         if (project is null) throw new InvalidOperationException("Project creation returned no project; inspect the solution before retrying.");
         ReleaseComObject(ref _sysManager);

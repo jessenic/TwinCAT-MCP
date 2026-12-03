@@ -287,7 +287,9 @@ public sealed partial class GraphicalProbeE2eTests : IAsyncLifetime
                     b.Assign([("bOut2", 0)], b.Operator("AND", "And", [b.DemuxReference(1), b.Operand("bA")])) +
                     b.Assign([("bOut3", 0)], b.Operator("OR", "Or", [b.DemuxReference(1), b.Operand("bE")]))),
                 b.Network(b.Assign([("bOut4", 0)], b.FunctionBlock("TON", "fbT", [("IN", "BOOL"), ("PT", "TIME")], [b.Operand("bA"), b.Operand("T#2S", type: "TIME")],
-                    [("Q", "BOOL"), ("ET", "TIME")], [null, null], [0, 0]))),
+                    // ET unconnected as XAE's editor stores it: an empty name. Two null (continuing) outputs are refused by
+                    // the server, and a null name keeps the POU out of the 4024 compile (docs/GRAPHICAL_PROBES.md, section 14).
+                    [("Q", "BOOL"), ("ET", "TIME")], [null, UnnamedOperand(b, "<n n=\"Type\" />", lvalue: true)], [0, 0]))),
                 b.Network(b.Assign([("lblEnd", 4)], b.Operand("bF"))),
                 b.Network(b.Assign([("bOut5", 0)], b.Operand("bA"))),
                 b.Network(b.Assign([("RETURN", 8)], b.Operand("bB")), label: "lblEnd"),

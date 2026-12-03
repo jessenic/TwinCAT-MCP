@@ -94,7 +94,8 @@ the item that feeds the pin.
 ## 2. Reactions to faults in a written body (Q3, Q4, Q5, Q14, Q15 partly)
 
 The base is a seven-network FBD body built by the probe: an InputFlags list on the first box, a shared rung
-condition (`BoxTreeDemux`) used twice in network 3, a TON call, a jump, a label and a return. XAE stored it
+condition (`BoxTreeDemux`) used twice in network 3, a TON call (ET unconnected, with the empty name the editor
+writes), a jump, a label and a return. XAE stored it
 byte for byte, it built with no errors, and CheckAllObjects passed (both). Each mutation was written through
 the server (with `allowInputMismatch`), read back, built, checked and exported. "Logic" compares the PLCopen
 export with the base.
@@ -653,7 +654,7 @@ assignment), which `add_fb_call` writes when Q has no target. FBD and LD gave th
   a note. A stored body that already has one stays editable, with the warning "Already in the stored body". The
   message names the fix: an empty name, `<v n="Operand">""</v>`. A copied network with such an output is new, so it is
   refused.
-- The IDE tools read the build from XAE (`TcRemoteManager.Version`, else the open project's `TcVersion`). The file tools
+- The IDE tools read the build from XAE (`TcRemoteManager.Version`, else the `TcVersion` the open project pins). The file tools
   read the build that the TwinCAT project pins (`TcVersionFixed="true"` in a `.tsproj` at or above the file); without a
   pin the build is not known.
 - `set_pin_modifier` keeps the feeder encoding in LD on every build, because both builds compile it. On 3.1.4024, and
@@ -668,6 +669,11 @@ assignment), which `add_fb_call` writes when Q has no target. FBD and LD gave th
 | `Element_operations_write_build_and_export` | pass | pass |
 | `Negated_box_fed_input_by_build` | pass | pass |
 | `Unnamed_fb_output_by_build` | pass | pass |
+
+The full gated suites (`PlcEditTransactionE2eTests`, `PlcWriteProtocolE2eTests`, `PlcImportExportE2eTests` and all
+20 `GraphicalProbeE2eTests`) then passed on both builds. Two failures on the way were setup: `Reactions_to_body_faults`
+built its TON with two null outputs, which the server refuses (it now writes ET with an empty name), and on 4024 the
+first call after XAE started was rejected while the shell was busy (`add_twincat_project` now retries its reads).
 
 ## 15. Compiler messages of a check and a build
 

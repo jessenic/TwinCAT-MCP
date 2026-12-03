@@ -208,7 +208,7 @@ back to the earlier rule, which refuses any structural change.
   and when the build is not known, and is only a note on 3.1.4026. The fix is an empty name,
   `<v n="Operand">""</v>`, which is what XAE's editor writes and what builds on both. A
   stored body that already has one stays editable, with a warning. The IDE tools take the
-  build XAE uses (the remote manager's version, else the open project's `TcVersion`). The
+  build XAE uses (the remote manager's version, else the `TcVersion` the open project pins). The
   file tools take the build the TwinCAT project pins (`TcVersionFixed="true"` in a
   `.tsproj` in the file's folder or a folder above it); without a pin the build is not known.
 - CFC: the element list, Bounds, unique Ids, connections that point at existing pins, one

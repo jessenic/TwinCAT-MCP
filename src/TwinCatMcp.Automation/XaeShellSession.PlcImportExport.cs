@@ -118,19 +118,18 @@ public sealed partial class XaeShellSession
         }
     }
 
-    /// <summary>
-    /// The TwinCAT build XAE uses ("3.1.4026.27"): the remote manager's version (read only), else the TcVersion the
-    /// open .tsproj records. Null when neither can be read.
-    /// </summary>
     /// <summary>The TwinCAT build XAE uses ("3.1.4024.78"), or null. See <see cref="TwinCatBuild"/>.</summary>
-    internal Task<string?> TwinCatBuildAsync(CancellationToken ct) => RunAsync(TwinCatBuild);
+    internal Task<string?> TwinCatBuildAsync(CancellationToken ct) => RunAsync(() => TwinCatBuild());
 
-    /// <summary>The build number XAE uses (4024, 4026), or null when it cannot be read.</summary>
+    /// <summary>
+    /// The build number XAE uses (4024, 4026), or null when it cannot be read. Write rules depend on it, so the
+    /// fallback to the project file counts only a pinned TcVersion.
+    /// </summary>
     internal async Task<int?> TwinCatBuildNumberAsync(CancellationToken ct)
     {
         try
         {
-            return TwinCatBuilds.Parse(await TwinCatBuildAsync(ct));
+            return TwinCatBuilds.Parse(await RunAsync(() => TwinCatBuild(pinnedOnly: true)));
         }
         catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or System.Runtime.InteropServices.COMException)
         {
@@ -139,7 +138,12 @@ public sealed partial class XaeShellSession
         }
     }
 
-    private string? TwinCatBuild()
+    /// <summary>
+    /// The TwinCAT build XAE uses ("3.1.4026.27"): the remote manager's version (read only), else the TcVersion the
+    /// open .tsproj records. Null when neither can be read. With <paramref name="pinnedOnly"/> the .tsproj counts only
+    /// when it pins the version (TcVersionFixed="true"): an unpinned project opens with whatever build XAE uses.
+    /// </summary>
+    private string? TwinCatBuild(bool pinnedOnly = false)
     {
         try
         {
@@ -158,9 +162,12 @@ public sealed partial class XaeShellSession
         {
             if (_openProjectPath is { } solution && Path.GetDirectoryName(Path.GetFullPath(solution)) is { } folder)
             {
-                var versions = Directory.EnumerateFiles(folder, "*.tsproj", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 3 })
-                    .Select(f => (string?)XDocument.Load(f).Root?.Attribute("TcVersion")).OfType<string>().Distinct().ToList();
-                return versions.Count == 1 ? versions[0] : null;
+                var projects = Directory.EnumerateFiles(folder, "*.tsproj", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 3 })
+                    .Select(f => XDocument.Load(f).Root).ToList();
+                if (pinnedOnly && projects.Any(r => !string.Equals((string?)r?.Attribute("TcVersionFixed"), "true", StringComparison.OrdinalIgnoreCase)))
+                    return null;
+                var recorded = projects.Select(r => (string?)r?.Attribute("TcVersion")).OfType<string>().Distinct().ToList();
+                return recorded.Count == 1 ? recorded[0] : null;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException)

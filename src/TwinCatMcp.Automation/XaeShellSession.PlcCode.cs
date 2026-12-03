@@ -309,7 +309,7 @@ public sealed partial class XaeShellSession
                     {
                         var declaration = newFormat == "CFC" ? options.DeclarationForChecks ?? ReadAspect(item, implementation: false) : null;
                         // FBD/LD rules that depend on the TwinCAT build (docs/GRAPHICAL_PROBES.md, section 14) get the build XAE uses.
-                        var build = newFormat == "NWL" ? TwinCatBuilds.Parse(TwinCatBuild()) : null;
+                        var build = newFormat == "NWL" ? TwinCatBuilds.Parse(TwinCatBuild(pinnedOnly: true)) : null;
                         var guard = GraphicalWriteGuard.Check(previous, newText, options.Scope?.Invoke(), options.AllowRemoval ?? options.ConfirmedRemovals?.Invoke(), options.AllowInputMismatch, declaration, build);
                         warnings.AddRange(guard.Warnings);
                         repairs = guard.Repairs.Count > 0 ? guard.Repairs : null;
